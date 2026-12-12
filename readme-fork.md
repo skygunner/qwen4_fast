@@ -48,7 +48,7 @@ QWEN4_MODELS_DIR="$HOME/.qwen4_fast/models" \
 | `--pf-chunk` | 自动，12 GB 档通常为 4096 | 可指定 4096 或 8192。多轮对话优先试 4096，长输入可对比 8192 |
 | `--ple-io` | `ram` | `direct` 减少内存占用，速度受存储影响 |
 | `--ple-direct-cache` | Direct 下 262144 行 | 设为 0 关闭行缓存，与前缀缓存独立 |
-| `--ple-prefetch` | Direct 下开启 | `--no-ple-prefetch` 关闭。下一块超过 64 个 token 才预取 |
+| `--ple-prefetch` | Direct 下开启 | `--no-ple-prefetch` 关闭。单块输入从 512 个 token 起，读取与第 0 层计算重叠。多块输入在下一块超过 64 个 token 时预取 |
 | `--debug=true` | `false` | 仅 Direct 输出分阶段命中率、读取量和等待时间，日常关闭 |
 | `--max-seq`、`--kv` | `65536`、自动 | 128K 示例使用 `131072` 和 `int8` |
 | `--vram-reserve-mb` | `384` | 示例用 `192`，显存余量较少。桌面同时占用显存时可调回 384 |
