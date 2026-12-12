@@ -4,9 +4,11 @@ on:
   push:
     branches:
       - main
+      - dev
   pull_request:
     branches:
       - main
+      - dev
   workflow_dispatch:
 
 permissions:
@@ -166,8 +168,8 @@ jobs:
           print("All download_weights.py & serve.py helper unit tests passed.")
           PY
 
-      - name: Unit-test HTTP bind and request authentication
-        run: python3 -m unittest discover -s tests -p test_serve_auth.py
+      - name: Unit-test all tests/test_*.py (serve auth/stream, eval parity)
+        run: python3 -m unittest discover -s tests -p 'test_*.py'
 
   build-macos-metal:
     runs-on: macos-15
