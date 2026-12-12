@@ -1,0 +1,110 @@
+=== final-prefix.txt ===
+PASS cache-off parity reference (4 streams)
+PASS cache-on parity + exact counts [(0, 9000), (8192, 808), (8192, 872), (8192, 808), (0, 9000)]
+=== final-vision.txt ===
+short post-image A: MATCH [2, 17931, 703, 25, 22313, 24934, 11, 16999] vs [2, 17931, 703, 25, 22313, 24934, 11, 16999]
+short post-image B: MATCH [2, 17931, 703, 25, 22313, 24934, 11, 16999] vs [2, 17931, 703, 25, 22313, 24934, 11, 16999]
+long post-image A: MATCH [2, 220, 16, 13, 417, 58201, 13317, 56692] vs [2, 220, 16, 13, 417, 58201, 13317, 56692]
+long post-image B: MATCH [2, 220, 16, 13, 417, 58201, 13317, 56692] vs [2, 220, 16, 13, 417, 58201, 13317, 56692]
+prefix-cache reused(tail)=[0, 0, 8192]: HIT
+token-counts: short=[48, 2, 48, 48] long=[48, 2, 48, 48]
+PASS
+=== final-race.log ===
+========= COMPUTE-SANITIZER
+full: 5 rows vs CPU top64 done
+empirical: n=58 maxdev=0.000679748 over 200000 draws
+spec_verify: accept rate=0.0166667 p0=0.0172919 over 60000 trials
+PASS (failures=0)
+========= RACECHECK SUMMARY: 0 hazards displayed (0 errors, 0 warnings)
+=== final-sync.log ===
+========= COMPUTE-SANITIZER
+full: 5 rows vs CPU top64 done
+empirical: n=58 maxdev=0.000679748 over 200000 draws
+spec_verify: accept rate=0.0166667 p0=0.0172919 over 60000 trials
+PASS (failures=0)
+========= ERROR SUMMARY: 0 errors
+=== dist.log ===
+temp 0.5 draft 0 max_z 1.89
+temp 0.5 draft 5 max_z 2.59
+temp 0.5 draft 100 max_z 2.04
+temp 1.3 draft 0 max_z 2.27
+temp 1.3 draft 5 max_z 1.49
+temp 1.3 draft 100 max_z 2.05
+=== final-hybrid-both.txt ===
+Building 2 Needle-in-a-Haystack prompts (depth=50%, task=code)...
+  Prompt target=40,960 -> actual=40,960 tokens | needle=7319402
+  Prompt target=122,880 -> actual=122,880 tokens | needle=7433673
+
+
+GPU: NVIDIA GeForce RTX 3080 Ti (sm_86, 80 SMs, 11.65 GiB VRAM)
+  embed_tokens (0.95 GiB) -> zero-copy UVA pinned RAM (saves VRAM!)
+Loaded dense weights (0.20 GiB raw + 1.68 GiB s8tc_packed + compact DF2-Q4 LM) in 1.78s
+Loaded DFlash2 drafter (159.0 MiB VRAM + 0-VRAM UVA codebooks)
+PLE IQ4_NL table (10.73 GiB on disk) via direct I/O (fd 40, alg 4096 B): staging 4.5 MiB/batch, page cache bypassed, table NOT resident in RAM (0.01s)
+PLE direct: row cache 262144 rows (18.00 MiB data), prefetch on
+Experts resident: 5995/10240 (58.5% VRAM = 6.57 GiB, Hybrid-CPU+DMA RAM = 11.28 GiB, profile=yes, AVX2+AdaptCache) loaded in 9.67s
+Wave 9 Hybrid Offload ON: 10 CPU threads (AVX2+FMA exact-INT8) + 5995-slot Adaptive VRAM Cache + 2x32 DMA Prefill Staging
+Ready! max_seq=131072 (INT8 KV, QSA-Top2048 INT8-TC) | VRAM used: 11.30 / 11.65 GiB (0.35 GiB free)
+CUDA Graphs captured (T=1..8 dense+sparse, pf_chunk=4096, commit[1..8], DFlash2+Verify mega, df_vocab=98304, Lattice-DDTree ON)!
+
+--- [1/2] Context = 40,960 tokens (needle=7319402) ---
+  [NOSPEC]  32 tokens | 109.2 tok/s | prefill=5217.1 tok/s (ttft=7.851s) | first 16 ids: 220 22 18 16 24 19 15 17 271 71093 12305 198 1445 18904 1120 11906
+  [HYBRID] 32 tokens | 171.8 tok/s | avg_accept=2.667 | prefill=5266.3 tok/s (ttft=7.778s) | first 16 ids: 220 22 18 16 24 19 15 17 271 71093 12305 198 1445 18904 1120 11906
+[PARITY]  32/32 exact match (0-DIFF PASS)
+
+--- [2/2] Context = 122,880 tokens (needle=7433673) ---
+  [NOSPEC]  32 tokens | 127.5 tok/s | prefill=5129.2 tok/s (ttft=23.957s) | first 16 ids: 220 22 19 18 18 21 22 18 271 71093 12305 198 1445 14856 1120 51425
+  [HYBRID] 32 tokens | 250.9 tok/s | avg_accept=3.100 | prefill=5093.9 tok/s (ttft=24.123s) | first 16 ids: 220 22 19 18 18 21 22 18 271 71093 12305 198 1445 14856 1120 51425
+[PARITY]  32/32 exact match (0-DIFF PASS)
+
+============================================================================================================
+LONG-CONTEXT SUMMARY ()
+============================================================================================================
+      Ctx |      Prefill |    TTFT |  NoSpec Dec |   Hybrid Dec | Accept |   Parity | Needle
+------------------------------------------------------------------------------------------------------------
+   40,960 |   5266.3 t/s |  7.778s |   109.2 t/s |    171.8 t/s |   2.67 |     PASS |   PASS
+  122,880 |   5093.9 t/s | 24.123s |   127.5 t/s |    250.9 t/s |   3.10 |     PASS |   PASS
+============================================================================================================
+Total benchmark wall time: 77.8s
+Parity: 2/2
+Needle: 2/2
+RESULT: PASS
+=== final-both.txt ===
+Building 2 Needle-in-a-Haystack prompts (depth=50%, task=code)...
+  Prompt target=40,960 -> actual=40,960 tokens | needle=7319402
+  Prompt target=122,880 -> actual=122,880 tokens | needle=7433673
+
+
+GPU: NVIDIA GeForce RTX 3080 Ti (sm_86, 80 SMs, 11.65 GiB VRAM)
+  embed_tokens (0.95 GiB) -> zero-copy UVA pinned RAM (saves VRAM!)
+Loaded dense weights (0.20 GiB raw + 1.68 GiB s8tc_packed + compact DF2-Q4 LM) in 1.70s
+Loaded DFlash2 drafter (159.0 MiB VRAM + 0-VRAM UVA codebooks)
+PLE IQ4_NL table (10.73 GiB on disk) via direct I/O (fd 40, alg 4096 B): staging 4.5 MiB/batch, page cache bypassed, table NOT resident in RAM (0.01s)
+PLE direct: row cache 262144 rows (18.00 MiB data), prefetch on
+Experts resident: 5995/10240 (58.5% VRAM = 6.57 GiB, Hybrid-CPU+DMA RAM = 11.28 GiB, profile=yes, AVX2+AdaptCache) loaded in 9.87s
+Wave 9 Hybrid Offload ON: 10 CPU threads (AVX2+FMA exact-INT8) + 5995-slot Adaptive VRAM Cache + 2x32 DMA Prefill Staging
+Ready! max_seq=131072 (INT8 KV, QSA-Top2048 INT8-TC) | VRAM used: 11.30 / 11.65 GiB (0.35 GiB free)
+CUDA Graphs captured (T=1..8 dense+sparse, pf_chunk=4096, commit[1..8], DFlash2+Verify mega, df_vocab=98304, Lattice-DDTree ON)!
+
+--- [1/2] Context = 40,960 tokens (needle=7319402) ---
+  [NOSPEC]  32 tokens | 109.7 tok/s | prefill=5183.1 tok/s (ttft=7.903s) | first 16 ids: 220 22 18 16 24 19 15 17 271 71093 12305 198 1445 18904 1120 11906
+  [DFLASH2] 32 tokens | 169.6 tok/s | avg_accept=2.462 | prefill=5241.4 tok/s (ttft=7.815s) | first 16 ids: 220 22 18 16 24 19 15 17 271 71093 12305 198 1445 18904 1120 11906
+[PARITY]  32/32 exact match (0-DIFF PASS)
+
+--- [2/2] Context = 122,880 tokens (needle=7433673) ---
+  [NOSPEC]  32 tokens | 127.8 tok/s | prefill=5113.4 tok/s (ttft=24.031s) | first 16 ids: 220 22 19 18 18 21 22 18 271 71093 12305 198 1445 14856 1120 51425
+  [DFLASH2] 32 tokens | 267.7 tok/s | avg_accept=3.100 | prefill=5089.0 tok/s (ttft=24.146s) | first 16 ids: 220 22 19 18 18 21 22 18 271 71093 12305 198 1445 14856 1120 51425
+[PARITY]  32/32 exact match (0-DIFF PASS)
+
+============================================================================================================
+LONG-CONTEXT SUMMARY ()
+============================================================================================================
+      Ctx |      Prefill |    TTFT |  NoSpec Dec |  DFlash2 Dec | Accept |   Parity | Needle
+------------------------------------------------------------------------------------------------------------
+   40,960 |   5241.4 t/s |  7.815s |   109.7 t/s |    169.6 t/s |   2.46 |     PASS |   PASS
+  122,880 |   5089.0 t/s | 24.146s |   127.8 t/s |    267.7 t/s |   3.10 |     PASS |   PASS
+============================================================================================================
+Total benchmark wall time: 78.1s
+Parity: 2/2
+Needle: 2/2
+RESULT: PASS
