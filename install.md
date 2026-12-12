@@ -76,3 +76,7 @@ export QWEN4_PORT=8080
 - 用本机地址访问 `GET /v1/models`，用返回的模型 ID 向 `POST /v1/chat/completions` 发送一条短消息，确认得到有效响应。启用密钥时，通过请求头传入 Bearer 密钥，并验证无密钥请求被拒绝。
 - 启用前缀缓存时，在同一进程中重复发送一个超过一块的相同提示，检查第二次日志的 `[prefix-cache] reused` 是否大于 0。
 - 报告仓库路径、提交号、模型位置、启动脚本、网页和 API 地址、测试结果及停止方法。前台服务用 Ctrl+C 停止。不要把 `0.0.0.0` 当作客户端访问地址。
+
+## 可选视觉模式
+
+如果我要求识别图片，先确认 `mmproj-F16.gguf` 位置，在运行服务的 Python 环境中安装 Pillow。按 [视觉输入说明](readme-fork.md#可选视觉输入) 设置 IQ 引擎参数。使用 CPU 视觉时，在确认 x86 CPU 支持 AVX2、FMA 和 F16C 后可给上面的 nvcc 命令加入 `-Xcompiler=-mavx2,-mfma,-mf16c`。只在目标机器支持这些指令时使用该二进制。用 `GET /health` 确认视觉已启用，再实际发送两张不同图片验证。服务使用 4096 分块时可以在仓库执行 `python3 tests/check_vision_cache.py`，脚本读取 `QWEN4_PORT` 和 `QWEN4_API_KEY`。

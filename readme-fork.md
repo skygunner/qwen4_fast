@@ -54,3 +54,14 @@ QWEN4_MODELS_DIR="$HOME/.qwen4_fast/models" \
 | `--vram-reserve-mb` | `384` | 示例用 `192`，显存余量较少。桌面同时占用显存时可调回 384 |
 
 看日志时，`[prefix-cache] reused` 表示复用的 token 数，`prefilled` 表示本轮实际处理量。Direct 示例还会把日志保存到 `./logs/`。
+
+## 可选视觉输入
+
+CUDA IQ 版支持通过聊天网页或 `/v1/chat/completions` 读取图片。先在服务环境安装 Pillow，准备与 Qwen4-35B-A3B 匹配的 `mmproj-F16.gguf`。将以下两行放进启动脚本的 `--engine-cmd` 引号内，确认文件位于模型目录。显存紧张时建议保留第二行，用 CPU 编码图像。省略第二行走 GPU 视觉路径，需要更多可用显存。
+
+```bash
+        --mmproj '$iq/mmproj-F16.gguf'
+        --vision-cpu
+```
+
+不提供 `--mmproj` 时默认只处理文本。用 `GET /health` 检查 `vision` 字段。图片用 `image_url` 的 Base64 data URL，视频还需本机安装 ffmpeg 和 ffprobe。服务只保留最后一条用户消息中的媒体，追问时需要重新附图。图片和视频请求会清空并跳过文本前缀缓存，相同图像的视觉特征可单独复用。文本请求随后重新建立前缀。

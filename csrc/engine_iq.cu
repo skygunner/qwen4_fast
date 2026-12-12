@@ -45,6 +45,7 @@
 #include "kernels_iq_sm86.cuh"
 #include "cpu_moe_iq.hpp"
 #include "sampling.cuh"
+#include "kernels_vision.cuh"
 
 using namespace q4iq;
 
@@ -255,6 +256,34 @@ struct Qwen4IQEngine {
     bool use_s8tc_packed = false;
     bool disable_wy = false;
     bool force_embed_uva = false;
+    // IMROPE 4D positions: filled per prefill chunk when an image is present.
+    // d_pos4 holds [chunk_tokens, 4] (t, h, w, z) for the tokens of the chunk.
+    int* d_pos4 = nullptr;
+    int  pos4_cap = 0;
+    int rope_delta = 0;
+    // image geometry of the current request (llama.cpp / rustingstrata semantics):
+    // the image pad expands to nx*ny tokens; token i gets (t=p0, h=p0+i/nx, w=p0+i%nx, z=0)
+    int  img_pad_id = -1;      // token id of <|image_pad|> (-1 = no image)
+    // vision (mmproj): loaded only when --mmproj given; pending image from IMG stdin cmd
+    qvision::VisionTower* vt = nullptr;
+    bool vision_cpu = false;   // --vision-cpu: encode on CPU threads (zero VRAM)
+    // one entry per image group (multi-image requests; rgb1 unused for stills)
+    struct VGroup {
+        std::vector<uint8_t> rgb0, rgb1;
+        int w = 0, h = 0, nx = 0, ny = 0, p0 = -1;
+    };
+    std::vector<VGroup> pending_groups;
+    std::vector<VGroup> cur_groups;      // groups of the request being prefilled
+    int* d_vis_map = nullptr;            // [N] global row -> vis row (-1 = not a pad)
+    int  vis_map_cap = 0;
+    bool vis_splice_active = false;
+    __half* d_vis_all = nullptr;         // stacked per-group embeddings [total_cells, PDIM]
+    size_t d_vis_all_cap = 0;
+    // vision-encode observability + embedding cache (history images are re-sent by
+    // chat UIs every turn; hashing the rgb bytes skips re-encoding them)
+    double vis_encode_s = 0.0;
+    size_t vis_cache_hits = 0, vis_cache_miss = 0;
+    std::unordered_map<uint64_t, std::vector<__half>> vis_cache;
     bool has_dflash = false;
     bool has_cvec   = false;
     float cvec_scale_mult = 1.0f;
@@ -2000,6 +2029,46 @@ struct Qwen4IQEngine {
         CUDA_CHECK(cudaStreamSynchronize(stream));
     }
 
+    // IMROPE 4D positions for one prefill chunk.
+    // llama.cpp / rustingstrata semantics for a qwen-vl style image:
+    //   text token        -> (p, p, p, p)
+    //   image token i     -> (p0, p0 + i/nx, p0 + i%nx, 0)   (row before column)
+    //   text after image  -> resumes at p0 + max(nx, ny)
+    // The image pad token expands to nx*ny tokens; the engine sees the expanded
+    // ids, so it counts the pad tokens it walks over.
+    void build_pos4(const int64_t* ids, int n_tok, int base_pos, int* out) {
+        // per-group IMROPE geometry: pads form contiguous runs, one run per group
+        int run = 0;                       // current pad-run index
+        int k = 0;                         // index within the current run
+        bool in_run = false;
+        int resume_base = -1, post_text = 0;
+        for (int i = 0; i < n_tok; ++i) {
+            bool is_pad = (img_pad_id >= 0 && (int)ids[i] == img_pad_id);
+            if (is_pad) {
+                if (!in_run) { in_run = true; k = 0; }
+                const VGroup& g = cur_groups[std::min(run, (int)cur_groups.size() - 1)];
+                int t = g.p0;
+                out[i * 4 + 0] = t;
+                out[i * 4 + 1] = t + k / g.nx;
+                out[i * 4 + 2] = t + k % g.nx;
+                out[i * 4 + 3] = 0;
+                ++k;
+                if (k == g.nx * g.ny) {    // last pad of this group: text resumes after it
+                    resume_base = g.p0 + std::max(g.nx, g.ny);
+                    post_text = 0;
+                    ++run; in_run = false;
+                }
+            } else if (resume_base >= 0 && run > 0) {
+                int p = resume_base + post_text;   // vision_end / following text
+                out[i * 4 + 0] = p; out[i * 4 + 1] = p; out[i * 4 + 2] = p; out[i * 4 + 3] = p;
+                ++post_text;
+            } else {
+                int p = base_pos + i;              // plain text before the first image
+                out[i * 4 + 0] = p; out[i * 4 + 1] = p; out[i * 4 + 2] = p; out[i * 4 + 3] = p;
+            }
+        }
+    }
+
     // ========================================================================
     // Core Target Forward Pass (B=1, B=8 verify, or B<=256 prefill!)
     // ========================================================================
@@ -2108,7 +2177,8 @@ struct Qwen4IQEngine {
         return false;
     }
 
-    void forward_target_body(int B, bool is_verify, bool use_sparse, const int* pos_ptr, int pos_imm, bool run_lm_head, bool use_tree_spec = false) {
+    void forward_target_body(int B, bool is_verify, bool use_sparse, const int* pos_ptr, int pos_imm, bool run_lm_head, bool use_tree_spec = false,
+                             const int* pos4_arg = nullptr) {
         // Exact verify path (is_verify || B <= 64) guarantees 100% 0-DIFF across T=1, 8, 16, 32, 64, 128!
         // Prefill path (!is_verify && B > 64) uses 114-TFLOPS FP16-TC cuBLAS + Chunk-64 WY + 64-tok INT8-TC MoE!
         bool exact_path    = (is_verify || B <= 64);
@@ -2117,6 +2187,12 @@ struct Qwen4IQEngine {
 
         // 1. Embed + widen to 4 streams [B, 8192]
         k_embed_widen_iq<<<dim3(B, 8), 256, 0, stream>>>(d_tok_ids, d_embed, d_hyper);
+        // vision splice: overwrite pad-token rows with the stacked vision embeddings
+        if (vis_splice_active && d_vis_map != nullptr && d_vis_all != nullptr) {
+            const int base = pos_imm;
+            qvision::k_vision_splice_map<<<B, 256, 0, stream>>>((__nv_bfloat16*)d_hyper, d_vis_all,
+                                                       d_vis_map, base, B, (int)HC_DIM, vis_map_cap);
+        }
         // Initial grouped RMSNorm for Layer 0 attn HC
         k_grouped_rmsnorm_2048_iq<<<dim3(B, 4), 256, 0, stream>>>(d_hyper, layers[0].ahc_norm, d_normed, need_dense_q8 ? d_q8_8192 : nullptr);
 
@@ -2300,7 +2376,8 @@ struct Qwen4IQEngine {
                     d_idx_k_grp[qi], d_idx_k_sc[qi],
                     is_verify ? d_idx_raw_save[qi] : nullptr,
                     pos_ptr, pos_imm, kv_mode, ts,
-                    ts ? d_idx_spec_k_s8 : nullptr, ts ? d_idx_spec_k_sc : nullptr);
+                    ts ? d_idx_spec_k_s8 : nullptr, ts ? d_idx_spec_k_sc : nullptr,
+                    pos4_arg);
                 if (!is_verify) {
                     k_qsa_idx_tail_commit<<<1, 128, 0, stream>>>(
                         d_idx_tail[qi], d_idx_qk, 640, 512, pos_ptr, pos_imm, B);
@@ -3058,7 +3135,9 @@ struct Qwen4IQEngine {
         // Fork note: a hit must also re-align the host PLE-prev mirror and the DFlash anchor/tree
         // state that reset_state() re-establishes; those are restored below from the saved tokens.
         int start_pos = 0;
-        int slot_idx = prefix_cache.find_best_slot(ids);
+        // Image pads identify geometry, not pixels. Keep media out of the text KV chain.
+        const bool cache_text = prefix_cache.enabled && pending_groups.empty();
+        int slot_idx = cache_text ? prefix_cache.find_best_slot(ids) : -1;
         if (slot_idx >= 0) {
             if (adapt_dma_pending) {  // adaptive-DMA safety: never restore over in-flight swaps
                 CUDA_CHECK(cudaStreamSynchronize(stream_copy));
@@ -3084,13 +3163,111 @@ struct Qwen4IQEngine {
         } else {
             reset_state();
         }
+        // vision: encode every pending group (multi-image), stack the embeddings
+        // and build the per-row splice map
+        vis_encode_s = 0.0;
+        if (vt != nullptr && !pending_groups.empty()) {
+            cur_groups = std::move(pending_groups);
+            pending_groups.clear();
+            std::vector<size_t> off(cur_groups.size() + 1, 0);
+            for (size_t g = 0; g < cur_groups.size(); ++g) {
+                const VGroup& gr = cur_groups[g];
+                off[g + 1] = off[g] + (size_t)gr.nx * gr.ny;  // nx/ny are already the MERGED grid
+            }
+            const size_t total = off.back();
+            if (d_vis_all_cap < total) {
+                if (d_vis_all) cudaFree(d_vis_all);
+                d_vis_all = nullptr;
+                CUDA_CHECK(cudaMalloc(&d_vis_all, total * qvision::PDIM * 2));
+                d_vis_all_cap = total;
+            }
+            for (size_t g = 0; g < cur_groups.size(); ++g) {
+                VGroup& gr = cur_groups[g];
+                const int npx = gr.w / 16, npy = gr.h / 16;
+                const size_t rows = (size_t)gr.nx * gr.ny;
+                const uint8_t* r1 = gr.rgb1.empty() ? gr.rgb0.data() : gr.rgb1.data();
+                // FNV-1a over the rgb bytes as cache key (both frames for video pairs)
+                uint64_t h = 1469598103934665603ull ^ ((uint64_t)gr.w << 32) ^ gr.h;
+                for (uint8_t b : gr.rgb0) { h ^= b; h *= 1099511628211ull; }
+                if (!gr.rgb1.empty()) for (uint8_t b : gr.rgb1) { h ^= b; h *= 1099511628211ull; }
+                auto cit = vis_cache.find(h);
+                const bool hit = (cit != vis_cache.end() && cit->second.size() == rows * (size_t)qvision::PDIM);
+                const auto te0 = std::chrono::steady_clock::now();
+                if (hit) {
+                    CUDA_CHECK(cudaMemcpyAsync(d_vis_all + off[g] * qvision::PDIM, cit->second.data(),
+                        rows * qvision::PDIM * 2, cudaMemcpyHostToDevice, stream));
+                    vis_cache_hits++;
+                } else {
+                    const bool ok = vision_cpu ? vt->forward_cpu(gr.rgb0.data(), r1, npx, npy)
+                                               : vt->forward_pair(gr.rgb0.data(), r1, stream, npx, npy);
+                    if (!ok) {
+                        fprintf(stderr, "ERROR: vision encode failed for %dx%d\n", gr.w, gr.h);
+                        std::exit(1);
+                    }
+                    CUDA_CHECK(cudaStreamSynchronize(stream));
+                    std::vector<__half> host(rows * (size_t)qvision::PDIM);
+                    CUDA_CHECK(cudaMemcpyAsync(host.data(), vt->d_vis, host.size() * 2, cudaMemcpyDeviceToHost, stream));
+                    CUDA_CHECK(cudaStreamSynchronize(stream));
+                    if (vis_cache.size() >= 12) vis_cache.clear();
+                    vis_cache[h] = host;
+                    CUDA_CHECK(cudaMemcpyAsync(d_vis_all + off[g] * qvision::PDIM, host.data(),
+                        host.size() * 2, cudaMemcpyHostToDevice, stream));
+                    vis_cache_miss++;
+                }
+                const auto te1 = std::chrono::steady_clock::now();
+                vis_encode_s += std::chrono::duration<double>(te1 - te0).count();
+            }
+            std::vector<int> vmap((size_t)N, -1);
+            {
+                int run = 0, k = 0;
+                for (int i = 0; i < N; ++i) {
+                    if ((int)ids[(size_t)i] == img_pad_id && run < (int)cur_groups.size()) {
+                        vmap[(size_t)i] = (int)(off[run] + k);
+                        ++k;
+                        if (k == cur_groups[run].nx * cur_groups[run].ny) { ++run; k = 0; }
+                    }
+                }
+            }
+            if (vis_map_cap < N) {
+                if (d_vis_map) cudaFree(d_vis_map);
+                CUDA_CHECK(cudaMalloc(&d_vis_map, (size_t)N * 4));
+                vis_map_cap = N;
+            }
+            CUDA_CHECK(cudaMemcpyAsync(d_vis_map, vmap.data(), (size_t)N * 4, cudaMemcpyHostToDevice, stream));
+            vis_splice_active = true;
+            {
+                int pads_in_ids = 0;
+                for (int i = 0; i < N; ++i) if ((int)ids[(size_t)i] == img_pad_id) ++pads_in_ids;
+                size_t cells_total = 0;
+                for (size_t g = 0; g < cur_groups.size(); ++g) cells_total += (size_t)cur_groups[g].nx * cur_groups[g].ny;
+                fprintf(stderr, "[vis] prefill groups=%zu cells=%zu pads_in_ids=%d ids=%d\n",
+                        cur_groups.size(), cells_total, pads_in_ids, N);
+                fflush(stderr);
+            }
+        } else if (vt != nullptr) {
+            vis_splice_active = false;
+            cur_groups.clear();
+            img_pad_id = -1;
+            // defensive: pads in the prompt without any IMG line = serve-side loss
+            int pads_seen = 0;
+            for (int i = 0; i < N; ++i) if ((int)ids[(size_t)i] == vt->pad_id) ++pads_seen;
+            if (pads_seen > 0) {
+                fprintf(stderr, "[vis] WARN: %d pad tokens in prompt but no IMG line received (ids=%d)\n", pads_seen, N);
+                fflush(stderr);
+            }
+        }
         if (hybrid_offload) {
             memset(h_pf_prompt_hits, 0, sizeof(h_pf_prompt_hits));
         }
         // PR #8/#6: checkpoint at the last boundary this loop reaches anyway, so chunk boundaries stay
         // identical with cache on/off and on resume; DFlash window is anchored to it for independence from N.
-        int ckpt_target = prefix_cache.enabled ? (((N - 1) / pf_chunk) * pf_chunk) : 0;
-        int df_win_start = std::max(0, (prefix_cache.enabled ? ckpt_target : N) - DF_SLIDING_WIN);
+        int ckpt_target = cache_text ? (((N - 1) / pf_chunk) * pf_chunk) : 0;
+        int df_win_start = std::max(0, (cache_text ? ckpt_target : N) - DF_SLIDING_WIN);
+        std::vector<int> h4;
+        if (vis_splice_active) {
+            h4.resize((size_t)N * 4);
+            build_pos4(ids.data(), N, 0, h4.data());
+        }
         std::future<std::string> next_ple;
         for (int p = start_pos; p < N; p += pf_chunk) {
             int B = std::min(pf_chunk, N - p);
@@ -3130,7 +3307,18 @@ struct Qwen4IQEngine {
                     return err;
                 });
             }
-            forward_target_body(B, false, sparse, nullptr, p, is_last);
+            // IMROPE 4D positions for this chunk (only when an image is present)
+            const int* pos4_arg = nullptr;
+            if (vis_splice_active) {
+                if (pos4_cap < B) {
+                    if (d_pos4) CUDA_CHECK(cudaFree(d_pos4));
+                    CUDA_CHECK(cudaMalloc(&d_pos4, (size_t)B * 4 * sizeof(int)));
+                    pos4_cap = B;
+                }
+                CUDA_CHECK(cudaMemcpyAsync(d_pos4, h4.data() + (size_t)p * 4, (size_t)B * 4 * sizeof(int), cudaMemcpyHostToDevice, stream));
+                pos4_arg = d_pos4;
+            }
+            forward_target_body(B, false, sparse, nullptr, p, is_last, false, pos4_arg);
             ple_stage_done();
             // Mirror k_ple_prev_commit_iq (non-verify: commits the chunk's last two tokens)
             if (B >= 2) { h_ple_prev_cpu[0] = ids[p + B - 2]; h_ple_prev_cpu[1] = ids[p + B - 1]; }
@@ -3143,13 +3331,22 @@ struct Qwen4IQEngine {
                 dflash2_commit_ctx(B - skip, nullptr, p + skip, nullptr, skip);
             }
             cur_pos = p + B;
-            if (prefix_cache.enabled && cur_pos == ckpt_target && cur_pos > start_pos) {
+            if (cache_text && cur_pos == ckpt_target && cur_pos > start_pos) {
                 prefix_cache.save_checkpoint(
                     cur_pos, ids.data(), d_gdn_state, d_gdn_conv_state, d_ple_conv_state, d_ple_prev,
                     d_idx_tail, d_df_k_cache, d_df_v_cache, has_dflash, stream);
             }
         }
         pf_last_prefilled = (uint64_t)(N - start_pos);
+        // Keep cur_pos at the physical KV end. Only RoPE uses compressed image positions.
+        const int delta = h4.empty() ? 0 : h4[h4.size() - 4] + 1 - N;
+        if (delta != rope_delta) {
+            rope_delta = delta;
+            CUDA_CHECK(cudaMemcpyToSymbolAsync(c_iq_rope_delta, &rope_delta, sizeof(int), 0,
+                                                cudaMemcpyHostToDevice, stream));
+        }
+        vis_splice_active = false;
+        img_pad_id = -1;
         int64_t next_tok = 0;
         if (enable_sampling && sample_cfg.temp > 0.0f && rng != nullptr) {
             CUDA_CHECK(cudaMemcpyAsync(h_topk_v_pin, d_topk_v, q4_sample::SAMPLE_TOPK * sizeof(float), cudaMemcpyDeviceToHost, stream));
@@ -3776,6 +3973,8 @@ static std::vector<int64_t> parse_i64_csv(const std::string& s) {
 int main(int argc, char** argv) {
     std::string model_path   = "/root/models/qwen4_iq.q4iq";
     std::string ple_path     = "/root/models/ngram/Qwen4-35B-A3B-ngram-IQ4_NL.gguf";
+    std::string mmproj_path;
+    bool vision_cpu_flag = false;
     std::string dflash_path  = "";
     std::string cvec_path    = "";
     std::string exp_prof     = "";
@@ -3885,6 +4084,8 @@ int main(int argc, char** argv) {
         else if (a == "--quiet")           { /* accepted for eval_accuracy.py compatibility */ }
         else if (a == "--stop-ids")        stop_str     = next();
         else if (a == "--max-seq")         max_seq      = std::stoi(next());
+        else if (a == "--mmproj")          mmproj_path = next();
+        else if (a == "--vision-cpu")      vision_cpu_flag = true;
         else if (a == "--max-new")         max_new      = std::stoi(next());
         else if (a == "--vram-reserve-mb") vram_res     = std::stoi(next());
         else if (a == "--force-vram-mb")   force_vram   = std::stoi(next());
@@ -3926,6 +4127,14 @@ int main(int argc, char** argv) {
         return eng.ple_row_check_gpu() ? 0 : 1;
     }
     eng.ple_debug = debug && direct;
+    if (!mmproj_path.empty()) {
+        eng.vision_cpu = vision_cpu_flag;
+        eng.vt = new qvision::VisionTower();
+        if (!eng.vt->load(mmproj_path, eng.stream, !vision_cpu_flag)) {
+            fprintf(stderr, "ERROR: mmproj load failed: %s\n", mmproj_path.c_str());
+            return 1;
+        }
+    }
     if (!dump_prof.empty()) eng.enable_expert_profiler();
     if (profile_step) eng.profile_step_latency();
 
@@ -3988,6 +4197,31 @@ int main(int argc, char** argv) {
                     fflush(stdout);
                     continue;
                 }
+            } else if (cmd == "IMG" || cmd == "IMG2") {
+                const bool two = (cmd == "IMG2");
+                int iw = 0, ih = 0, ipad = 0, inx = 0, iny = 0, ip0 = 0;
+                std::string b64, b64b;
+                if (!(iss >> iw >> ih >> ipad >> inx >> iny >> ip0 >> b64)) { printf("ERR bad_image\n"); fflush(stdout); continue; }
+                if (two && !(iss >> b64b)) { printf("ERR bad_image2\n"); fflush(stdout); continue; }
+                if (iw % 32 || ih % 32 || iw <= 0 || ih <= 0 || (long long)iw * ih > 1024LL * 1024LL) {
+                    printf("ERR bad_image_size %d %d\n", iw, ih); fflush(stdout); continue;
+                }
+                if (inx != iw / 32 || iny != ih / 32 || b64.size() != (size_t)iw * ih * 4 || (two && b64b.size() != b64.size())) {
+                    printf("ERR bad_image_layout\n"); fflush(stdout); continue;
+                }
+                if (eng.vt == nullptr) { printf("ERR no_mmproj\n"); fflush(stdout); continue; }
+                Qwen4IQEngine::VGroup g;
+                g.w = iw; g.h = ih; g.nx = inx; g.ny = iny; g.p0 = ip0;
+                g.rgb0.resize((size_t)iw * ih * 3);
+                if (qvision::b64_decode(b64.c_str(), g.rgb0.data()) != (size_t)iw * ih * 3) { printf("ERR bad_image_b64\n"); fflush(stdout); continue; }
+                if (two) {
+                    g.rgb1.resize((size_t)iw * ih * 3);
+                    if (qvision::b64_decode(b64b.c_str(), g.rgb1.data()) != (size_t)iw * ih * 3) { printf("ERR bad_image_b64b\n"); fflush(stdout); continue; }
+                }
+                eng.vt->pad_id = ipad;
+                eng.img_pad_id = ipad;
+                eng.pending_groups.push_back(std::move(g));
+                continue;  // silent: GEN line follows and carries the response
             } else {
                 printf("ERR bad_request\n");
                 fflush(stdout);
@@ -3995,12 +4229,14 @@ int main(int argc, char** argv) {
             }
             auto req_prompt = parse_i64_csv(req_ids_str);
             if (req_prompt.empty()) {
+                eng.pending_groups.clear();
                 printf("ERR empty_prompt\n");
                 fflush(stdout);
                 continue;
             }
             int avail = eng.max_seq - (int)req_prompt.size() - 16;
             if (avail < 1) {
+                eng.pending_groups.clear();
                 printf("ERR prompt_too_long %zu %d\n", req_prompt.size(), eng.max_seq);
                 fflush(stdout);
                 continue;
@@ -4023,9 +4259,16 @@ int main(int argc, char** argv) {
                 fflush(stderr);
             }
             // PR #8/#6: on a cache hit only the unreused suffix is freshly prefilled.
-            double pf_tps = (pf_s > 0.0) ? ((double)eng.pf_last_prefilled / pf_s) : 0.0;
+            // prefill metric = LLM prefill only; the CPU vision encode is reported
+            // separately (it would otherwise dominate the wall time and read as a
+            // prefill regression)
+            double pf_eff = std::max(1e-9, pf_s - eng.vis_encode_s);
+            double pf_tps = (pf_eff > 0.0) ? ((double)eng.pf_last_prefilled / pf_eff) : 0.0;
             double dec_tps = (out.size() > 1 && dec_s > 0.0) ? ((double)(out.size() - 1) / dec_s) : 0.0;
             printf("DONE %zu %.1f %.1f %.3f\n", out.size(), pf_tps, dec_tps, avg_acc);
+            if (eng.vis_cache_hits || eng.vis_cache_miss) fprintf(stderr, "[visten] encode=%.2fs cache_hit=%zu cache_miss=%zu\n",
+                   eng.vis_encode_s, eng.vis_cache_hits, eng.vis_cache_miss);
+            eng.vis_cache_hits = 0; eng.vis_cache_miss = 0;
             fflush(stdout);
         }
         return 0;
