@@ -2603,7 +2603,7 @@ def main() -> None:
     else:
         samp_desc = "greedy (legacy/Metal)"
     print(
-        f"\n=== qwen4_fast ready ===\n"
+        f"\n=== qwen4_fast fastcache ready ===\n"
         f"  Chat UI  : {ui_url}\n"
         f"  API / v1 : {base_url}\n"
         f"  Telemetry: {ui_url}/v1/telemetry\n"
