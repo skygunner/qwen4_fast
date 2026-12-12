@@ -8,6 +8,8 @@
 
 PLE 是模型用到的 n-gram 查找表。本分支支持 IQ4_NL、Q8_0 和 BF16 表，可常驻内存，也可在 Linux 上按需直读。直读模式会缓存常用行，并在计算当前块时预取下一块。短提示也能命中行缓存。另有专家调度和 sm_86 的 INT8 QSA 预填充优化，满足条件时自动生效。
 
+本轮修复了图像或视频后纯文本的位置偏移、Top-64 并列分数的同步问题，以及流式停止词和 Responses 工具调用顺序。详见[灰度验收报告](benchmarks/fastcache-sm86-audit/README.md)。更新已有安装后请重新编译 IQ 引擎，并重启 Python 服务，让两部分改动都生效。
+
 ## 交给你的 Agent 安装配置
 
 把 [install.md](install.md) 交给 Agent，告诉它「请按这份说明安装 FastCache，先确认模型位置、端口和监听地址，再启动并验证」。已有模型可以直接复用。请检出本仓库的 `dev` 分支，并按 [部署机硬件重新构建](install.md#3-按部署机的-cpu-和-gpu-重新构建)。
@@ -35,6 +37,10 @@ QWEN4_MODELS_DIR="$HOME/.qwen4_fast/models" \
 | 128K，4096，4 槽 | [运行脚本](run-iq3-xxs-gsq-rco-128k-pf4096-ngram-iq4nl-ram.sh) | [运行脚本](run-iq3-xxs-gsq-rco-128k-pf4096-ngram-iq4nl-direct.sh) |
 | 128K，8192，4 槽 | [运行脚本](run-iq3-xxs-gsq-rco-128k-pf8192-ngram-iq4nl-ram.sh) | [运行脚本](run-iq3-xxs-gsq-rco-128k-pf8192-ngram-iq4nl-direct.sh) |
 | 4096，关闭前缀缓存 | [64K](run-iq3-xxs-gsq-rco-64k-pf4096.sh) · [128K](run-iq3-xxs-gsq-rco-128k-pf4096.sh) | — |
+
+### Direct 灰度对比
+
+先用 Direct 示例的默认值。重复读取大型代码库时，可在脚本副本中紧跟 `--ple-io direct` 添加 `--ple-direct-cache 524288`。该设置会增加主机内存占用。行缓存减少磁盘读取，前缀槽减少重复计算，两者可同时使用。比较同一提示的首次和重复请求时，先核对 `reused`，再比较首 token 等待时间。诊断时可临时加 `--debug=true`，采集后关闭。
 
 ## 常用参数
 
