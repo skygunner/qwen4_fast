@@ -1,0 +1,56 @@
+# qwen4_fast FastCache
+
+这是 [qwen4_fast](https://github.com/chenwainuo/qwen4_fast) 的社区分支，面向在本地运行 Qwen4-35B-A3B 的用户。本文以 Linux、NVIDIA 显卡和 IQ3_XXS 为例。CUDA IQ 引擎负责推理，Python 服务提供网页聊天、OpenAI 兼容接口和 Anthropic Messages 接口，可供编程助手调用。服务启动后看到 `=== qwen4_fast fastcache ready ===`，就能确认用的是本分支的服务程序。
+
+## 本分支改进了什么
+
+编程助手每轮常会重发系统提示、代码和工具调用记录。FastCache 在已有预填充分块边界保存状态，下次从最长匹配点继续。例如分块为 4096，重复提交 8950 个 token 时，可复用 8192 个，只需重新处理 758 个。输入不超过一块时没有可复用点。多个槽位共用一份 GPU KV，切换话题可能使旧记录失效。
+
+PLE 是模型用到的 n-gram 查找表。本分支支持 IQ4_NL、Q8_0 和 BF16 表，可常驻内存，也可在 Linux 上按需直读。直读模式会缓存常用行，并在计算当前块时预取下一块。短提示也能命中行缓存。另有专家调度和 sm_86 的 INT8 QSA 预填充优化，满足条件时自动生效。
+
+## 交给你的 Agent 安装配置
+
+把 [install.md](install.md) 交给 Agent，告诉它「请按这份说明安装 FastCache，先确认模型位置、端口和监听地址，再启动并验证」。已有模型可以直接复用。请检出本仓库的 `dev` 分支。
+
+## 示例与推荐配置
+
+以 RTX 3080 Ti 12 GB 为例，内存充足时先用 RAM、4096 分块、4 个槽位。内存紧张且模型位于支持 O_DIRECT 的本地 NVMe 时可试 Direct。显存不足先试 64K。以下命令在克隆目录运行，服务默认仅供本机访问。
+
+```bash
+QWEN4_PORT=8080 ./run-iq3-xxs-gsq-rco-128k-pf4096-ngram-iq4nl-ram.sh
+```
+
+脚本默认从 `./.venv` 和 `./models` 加载环境及模型。若已安装在用户主目录，可以直接复用。下面的命令与上例二选一。
+
+```bash
+QWEN4_PYTHON="$HOME/.qwen4_fast/venv/bin/python" \
+QWEN4_MODELS_DIR="$HOME/.qwen4_fast/models" \
+./run-iq3-xxs-gsq-rco-128k-pf4096-ngram-iq4nl-ram.sh
+```
+
+打开 <http://127.0.0.1:8080/>，客户端 API 地址为 `http://127.0.0.1:8080/v1`。根目录提供六个 `run-*.sh` 示例，均以脚本所在目录为工作目录。
+
+| 上下文与分块 | RAM | Direct |
+|---|---|---|
+| 128K，4096，4 槽 | [运行脚本](run-iq3-xxs-gsq-rco-128k-pf4096-ngram-iq4nl-ram.sh) | [运行脚本](run-iq3-xxs-gsq-rco-128k-pf4096-ngram-iq4nl-direct.sh) |
+| 128K，8192，4 槽 | [运行脚本](run-iq3-xxs-gsq-rco-128k-pf8192-ngram-iq4nl-ram.sh) | [运行脚本](run-iq3-xxs-gsq-rco-128k-pf8192-ngram-iq4nl-direct.sh) |
+| 4096，关闭前缀缓存 | [64K](run-iq3-xxs-gsq-rco-64k-pf4096.sh) · [128K](run-iq3-xxs-gsq-rco-128k-pf4096.sh) | — |
+
+## 常用参数
+
+下表列出程序默认值。脚本会覆盖部分默认值。服务参数写在 `tools/serve.py` 后，IQ 引擎参数放在 `--engine-cmd` 的引号内。
+
+| 参数 | 默认值 | 用途与建议 |
+|---|---|---|
+| 服务 `--host`、`--port` | `127.0.0.1`、`8080` | 脚本用 `QWEN4_HOST`、`QWEN4_PORT` 覆盖。监听 `0.0.0.0` 必须设置 `QWEN4_API_KEY` |
+| 服务 `--track`、`--mode` | `auto`、`hybrid` | 示例指定 `iq3_xxs`。可用 `nospec` 对照关闭投机解码的表现 |
+| `--prefix-cache-slots` | `0`，关闭 | 可选 0–32。建议 4，带 DFlash2 时每槽约占 73 MiB 锁页内存。`--no-prefix-cache` 关闭 |
+| `--pf-chunk` | 自动，12 GB 档通常为 4096 | 可指定 4096 或 8192。多轮对话优先试 4096，长输入可对比 8192 |
+| `--ple-io` | `ram` | `direct` 减少内存占用，速度受存储影响 |
+| `--ple-direct-cache` | Direct 下 262144 行 | 设为 0 关闭行缓存，与前缀缓存独立 |
+| `--ple-prefetch` | Direct 下开启 | `--no-ple-prefetch` 关闭。下一块超过 64 个 token 才预取 |
+| `--debug=true` | `false` | 仅 Direct 输出分阶段命中率、读取量和等待时间，日常关闭 |
+| `--max-seq`、`--kv` | `65536`、自动 | 128K 示例使用 `131072` 和 `int8` |
+| `--vram-reserve-mb` | `384` | 示例用 `192`，显存余量较少。桌面同时占用显存时可调回 384 |
+
+看日志时，`[prefix-cache] reused` 表示复用的 token 数，`prefilled` 表示本轮实际处理量。Direct 示例还会把日志保存到 `./logs/`。
