@@ -97,6 +97,9 @@ VISION_VIDEO_MAX_FRAMES = 512         # hard ceiling; fixed 2fps, frames = min(c
 VISION_VIDEO_MAX_PIXELS = 512 * 512   # per frame, keeps video token cost sane
 
 
+VIDEO_DECODE_TIMEOUT = 60  # seconds; covers the whole ffmpeg read, not just proc.wait()
+
+
 def _decode_video_frames(b64str: str, max_pix: int, max_frames: int):
     """Decode a video to raw RGB frames at 2 fps via ffmpeg. Returns (w, h, [frames])."""
     import base64
@@ -105,9 +108,10 @@ def _decode_video_frames(b64str: str, max_pix: int, max_frames: int):
     import tempfile
     raw = base64.b64decode(b64str)
     fd, path = tempfile.mkstemp(suffix=".bin")
-    with os.fdopen(fd, "wb") as f:
-        f.write(raw)
     try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(raw)
+        del raw
         pr = subprocess.run(
             ["ffprobe", "-protocol_whitelist", "file", "-v", "error", "-select_streams", "v:0",
              "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x", path],
@@ -131,23 +135,25 @@ def _decode_video_frames(b64str: str, max_pix: int, max_frames: int):
         except Exception:
             pass
         vw, vh = _smart_resize(w, h, max_pix)
-        proc = subprocess.Popen(
-            ["ffmpeg", "-protocol_whitelist", "file", "-v", "error", "-i", path,
-             "-vf", f"fps={fps_eff},scale={vw}:{vh}:flags=area",
-             "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        frames = []
         fsz = vw * vh * 3
-        while len(frames) < cap:
-            buf = proc.stdout.read(fsz)
-            if len(buf) < fsz:
-                break
-            frames.append(buf)
-        proc.stdout.close()
-        try:
-            proc.wait(timeout=15)
-        except Exception:
-            proc.kill()
+        # Pipe output to a temp file and let subprocess.run own the timeout/kill
+        # for the whole read (a bare stdout.read() before wait() can block forever).
+        with tempfile.TemporaryFile() as out:
+            result = subprocess.run(
+                ["ffmpeg", "-protocol_whitelist", "file", "-v", "error", "-i", path,
+                 "-vf", f"fps={fps_eff},scale={vw}:{vh}:flags=area",
+                 "-frames:v", str(cap),
+                 "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                stdout=out, stderr=subprocess.DEVNULL, timeout=VIDEO_DECODE_TIMEOUT)
+            if result.returncode:
+                return None
+            out.seek(0)
+            frames = []
+            while len(frames) < cap:
+                buf = out.read(fsz)
+                if len(buf) < fsz:
+                    break
+                frames.append(buf)
         if not frames:
             return None
         return vw, vh, frames, fps_eff
