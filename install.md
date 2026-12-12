@@ -28,14 +28,37 @@ python3 -m venv .venv
 ./.venv/bin/python -m pip install tokenizers jinja2 huggingface_hub hf-xet
 ```
 
-从当前分支编译 IQ 引擎。以下以 RTX 3080 Ti 为例，其他显卡先查计算能力，把 `sm_86` 换成对应架构。若本机默认编译器与 CUDA 不兼容，用 `-ccbin` 指定兼容版本。保留用户已有的自定义二进制。
+## 3. 按部署机的 CPU 和 GPU 重新构建
+
+首次部署、迁移到另一台主机或无法确认现有二进制的目标架构时，从当前 `dev` 源码重新编译 `qwen4_fast_iq`。在实际运行服务的机器和环境里检测硬件。虚拟机以客体可见的指令集为准。先备份已有的自定义二进制，保留回退路径。
 
 ```bash
-nvcc -O3 -std=c++17 --use_fast_math -Icsrc -arch=sm_86 \
-  csrc/engine_iq.cu -lcublas -o qwen4_fast_iq
+LC_ALL=C lscpu
+nproc
+nvidia-smi --query-gpu=index,name,compute_cap --format=csv
+nvcc --version
+nvcc --list-gpu-code
 ```
 
-## 3. 复用或下载模型
+- **GPU**：确认服务实际使用哪张卡。计算能力 8.6 对应 `sm_86`，8.9 对应 `sm_89`。必须在 nvcc 列出的目标中找到对应架构。多卡时按目标卡选择，不能直接取第一行。
+- **CPU**：在 x86-64 上检查 `Flags` 是否同时含有 `avx2`、`fma`、`f16c`。如果要用 CPU 视觉且三项齐全，启用下面的优化编译行。缺少任一项、检测结果不确定或需要分发给未知硬件时，保留空数组，使用通用编译。强行启用可能导致 `Illegal instruction`。
+- **编译器**：若默认 C++ 编译器与 CUDA 不兼容，给 nvcc 添加 `-ccbin` 指定本机已安装的兼容版本。
+
+以下 Bash 命令在仓库根目录执行。先按检测结果设置 `GPU_ARCH`，例如 `export GPU_ARCH=sm_86`。满足上述 CPU 条件时，取消第二个 `cpu_flags` 赋值前的注释。
+
+```bash
+set -e
+: "${GPU_ARCH:?请先设置部署机 GPU 架构}"
+nvcc --list-gpu-code | grep -Fx -- "$GPU_ARCH"
+cpu_flags=()
+# cpu_flags=(-Xcompiler=-mavx2,-mfma,-mf16c)
+nvcc -O3 -std=c++17 --use_fast_math -Icsrc -arch="$GPU_ARCH" \
+  "${cpu_flags[@]}" csrc/engine_iq.cu -lcublas -o qwen4_fast_iq
+```
+
+交付时记录 CPU 型号、检测到的指令集、GPU 型号、目标架构、CUDA 版本和实际编译命令。确认启动脚本调用本次构建的 `./qwen4_fast_iq`。
+
+## 4. 复用或下载模型
 
 默认模型根目录是 `./models`。已有模型时将 `QWEN4_MODELS_DIR` 设为实际根目录的绝对路径，检查以下文件。若给的是 `iq3_xxs` 目录，先检查它的父目录。文件分散时，可在空的本地模型目录按下列结构建立软链接，避免复制或覆盖原文件。
 
@@ -57,7 +80,7 @@ models/
   --track iq3_xxs --models-dir "${QWEN4_MODELS_DIR:-./models}"
 ```
 
-## 4. 启动并验收
+## 5. 启动并验收
 
 根据我的回答设置环境变量。下列是本机默认示例。脚本自动切换到自身目录，相对路径均以克隆目录为准。可在 [readme-fork.md](readme-fork.md) 查看其他配置。
 
@@ -77,6 +100,10 @@ export QWEN4_PORT=8080
 - 启用前缀缓存时，在同一进程中重复发送一个超过一块的相同提示，检查第二次日志的 `[prefix-cache] reused` 是否大于 0。
 - 报告仓库路径、提交号、模型位置、启动脚本、网页和 API 地址、测试结果及停止方法。前台服务用 Ctrl+C 停止。不要把 `0.0.0.0` 当作客户端访问地址。
 
-## 可选视觉模式
+## 6. 可选视觉模式与线程验收
 
-如果我要求识别图片，先确认 `mmproj-F16.gguf` 位置，在运行服务的 Python 环境中安装 Pillow。按 [视觉输入说明](readme-fork.md#可选视觉输入) 设置 IQ 引擎参数。使用 CPU 视觉时，在确认 x86 CPU 支持 AVX2、FMA 和 F16C 后可给上面的 nvcc 命令加入 `-Xcompiler=-mavx2,-mfma,-mf16c`。只在目标机器支持这些指令时使用该二进制。用 `GET /health` 确认视觉已启用，再实际发送两张不同图片验证。服务使用 4096 分块时可以在仓库执行 `python3 tests/check_vision_cache.py`，脚本读取 `QWEN4_PORT` 和 `QWEN4_API_KEY`。
+如果我要求识别图片，在第 3 步选择 CPU 或 GPU 视觉方案。确认 `mmproj-F16.gguf` 位置，在服务的 Python 环境中安装 Pillow，按 [视觉输入说明](readme-fork.md#可选视觉输入) 设置引擎参数。
+
+CPU 视觉先不设置 `Q4_CPU_THREADS`。默认线程数由 C++ 运行库报告的硬件并发数决定，至少为 1。若有 CPU 配额、绑核限制或需要给其他程序留资源，按实际可用资源设置正整数，例如在启动前执行 `export Q4_CPU_THREADS=8`。调整线程数只需重启服务。该变量仅控制视觉编码，独立于 MoE 专家线程池。
+
+用 `GET /health` 确认 `vision=true`，再发送两张不同图片。CPU 模式查看首张新图的 `[vision] cpu encode` 日志，记录线程数和编码耗时。重复图可能命中视觉缓存，比较不同线程配置时请使用相同图片并在每次重启后测首次请求。服务使用 4096 分块时可在仓库执行 `python3 tests/check_vision_cache.py`，脚本读取 `QWEN4_PORT` 和 `QWEN4_API_KEY`。

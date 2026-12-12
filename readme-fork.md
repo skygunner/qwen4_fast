@@ -10,7 +10,7 @@ PLE 是模型用到的 n-gram 查找表。本分支支持 IQ4_NL、Q8_0 和 BF16
 
 ## 交给你的 Agent 安装配置
 
-把 [install.md](install.md) 交给 Agent，告诉它「请按这份说明安装 FastCache，先确认模型位置、端口和监听地址，再启动并验证」。已有模型可以直接复用。请检出本仓库的 `dev` 分支。
+把 [install.md](install.md) 交给 Agent，告诉它「请按这份说明安装 FastCache，先确认模型位置、端口和监听地址，再启动并验证」。已有模型可以直接复用。请检出本仓库的 `dev` 分支，并按 [部署机硬件重新构建](install.md#3-按部署机的-cpu-和-gpu-重新构建)。
 
 ## 示例与推荐配置
 
@@ -65,3 +65,9 @@ CUDA IQ 版支持通过聊天网页或 `/v1/chat/completions` 读取图片。先
 ```
 
 不提供 `--mmproj` 时默认只处理文本。用 `GET /health` 检查 `vision` 字段。图片用 `image_url` 的 Base64 data URL，视频还需本机安装 ffmpeg 和 ffprobe。服务只保留最后一条用户消息中的媒体，追问时需要重新附图。图片和视频请求会清空并跳过文本前缀缓存，相同图像的视觉特征可单独复用。文本请求随后重新建立前缀。
+
+### CPU 视觉的编译和线程数
+
+`--vision-cpu` 选择 CPU 编码，视觉内核的 AVX2 优化需要在编译时启用。部署机为 x86-64 且支持 AVX2、FMA、F16C 时，建议给 nvcc 加上 `-Xcompiler=-mavx2,-mfma,-mf16c`。换机器后重新检测，不能确认支持时使用通用构建。GPU 架构参数 `-arch` 也要与目标显卡匹配。
+
+默认使用运行库报告的硬件并发数。测试机报告 20 个线程，其他机器会有不同结果。若要限制 CPU 占用，可在启动前设置 `export Q4_CPU_THREADS=8`，取消限制用 `unset Q4_CPU_THREADS`。重启后用新图片查看 `[vision] cpu encode` 日志确认线程数。此设置不改变 MoE 专家线程数。
