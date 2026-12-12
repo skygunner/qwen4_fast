@@ -3268,6 +3268,13 @@ struct Qwen4IQEngine {
             h4.resize((size_t)N * 4);
             build_pos4(ids.data(), N, 0, h4.data());
         }
+        // Keep cur_pos at the physical KV end. Only RoPE uses compressed image positions.
+        const int delta = h4.empty() ? 0 : h4[h4.size() - 4] + 1 - N;
+        if (delta != rope_delta) {
+            rope_delta = delta;
+            CUDA_CHECK(cudaMemcpyToSymbolAsync(c_iq_rope_delta, &rope_delta, sizeof(int), 0,
+                                                cudaMemcpyHostToDevice, stream));
+        }
         std::future<std::string> next_ple;
         for (int p = start_pos; p < N; p += pf_chunk) {
             int B = std::min(pf_chunk, N - p);
@@ -3338,13 +3345,6 @@ struct Qwen4IQEngine {
             }
         }
         pf_last_prefilled = (uint64_t)(N - start_pos);
-        // Keep cur_pos at the physical KV end. Only RoPE uses compressed image positions.
-        const int delta = h4.empty() ? 0 : h4[h4.size() - 4] + 1 - N;
-        if (delta != rope_delta) {
-            rope_delta = delta;
-            CUDA_CHECK(cudaMemcpyToSymbolAsync(c_iq_rope_delta, &rope_delta, sizeof(int), 0,
-                                                cudaMemcpyHostToDevice, stream));
-        }
         vis_splice_active = false;
         img_pad_id = -1;
         int64_t next_tok = 0;
