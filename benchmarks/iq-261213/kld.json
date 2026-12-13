@@ -1,0 +1,40 @@
+{
+  "ref_model": "237aeb1 IQ3_XXS, NOT BF16; A/B regression only",
+  "vocab_size": 248320,
+  "tracks": {
+    "frozen_3072": {
+      "track": "frozen_3072",
+      "n_positions": 3071,
+      "ref_ppl": 5.4087,
+      "quants": [
+        {
+          "label": "joint",
+          "mean_kld": 0.0,
+          "median_kld": 0.0,
+          "p99_kld": 0.0,
+          "ppl": 5.4087,
+          "delta_ppl": 0.0,
+          "top1_match_pct": 100.0,
+          "top5_match_pct": 100.0
+        }
+      ]
+    }
+  },
+  "combined": {
+    "track": "combined_masked",
+    "n_positions": 3071,
+    "ref_ppl": 5.4087,
+    "quants": [
+      {
+        "label": "joint",
+        "mean_kld": 0.0,
+        "median_kld": 0.0,
+        "p99_kld": 0.0,
+        "ppl": 5.4087,
+        "delta_ppl": 0.0,
+        "top1_match_pct": 100.0,
+        "top5_match_pct": 100.0
+      }
+    ]
+  }
+}

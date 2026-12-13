@@ -1,0 +1,8 @@
+first A/B mean 137.525 138.15 pairs -0.288 0.727 1.394 0.0
+mean delta % 0.458 95% paired t interval -0.745 1.661
+hot A/B mean 139.238 139.45 pairs -0.249 0.466 0.398 0.0
+mean delta % 0.154 95% paired t interval -0.384 0.692
+first512 A/B mean 135.389 135.716 pairs -0.275 -0.075 1.36 -0.027
+mean delta % 0.246 95% paired t interval -0.948 1.441
+hot512 A/B mean 138.307 138.686 pairs -0.212 0.391 0.883 0.047
+mean delta % 0.277 95% paired t interval -0.476 1.03
