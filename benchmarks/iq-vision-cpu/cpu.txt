@@ -1,0 +1,26 @@
+== r2 ==
+[vision] cpu weights built (20 threads available)
+[vision] mmproj loaded on CPU (27 blocks)
+[vision] cpu encode 72x54 patches: 45.15 s (20 threads)
+b46e480fa1390a271517a4b70d6e43243d65835b43be643e9ce097374a7809af  r2.final.bin
+== auto ==
+[vision] cpu weights built (20 threads available, packed avx2)
+[vision] mmproj loaded on CPU (27 blocks)
+[vision] cpu encode 72x54 patches: 13.27 s (20 threads)
+b46e480fa1390a271517a4b70d6e43243d65835b43be643e9ce097374a7809af  auto.final.bin
+== fallback ==
+[vision] cpu weights built (20 threads available, portable)
+[vision] mmproj loaded on CPU (27 blocks)
+[vision] cpu encode 72x54 patches: 18.94 s (20 threads)
+b46e480fa1390a271517a4b70d6e43243d65835b43be643e9ce097374a7809af  fallback.final.bin
+== QEMU Nehalem (auto binary) ==
+[vision] cpu weights built (20 threads available, portable)
+[vision] mmproj loaded on CPU (27 blocks)
+[vision] cpu encode 2x2 patches: 2.73 s (20 threads)
+de476daff7843d0401fe78b95bb830f33b46eef72c8c19f7cd41be35b2635857  tiny.bin
+de476daff7843d0401fe78b95bb830f33b46eef72c8c19f7cd41be35b2635857  qemu.bin
+de476daff7843d0401fe78b95bb830f33b46eef72c8c19f7cd41be35b2635857  12.bin
+47aec4e8a86c96e305bf138b47b187f1ef647b08ee3048d85565c301285de1b6  base.small.bin
+47aec4e8a86c96e305bf138b47b187f1ef647b08ee3048d85565c301285de1b6  auto.base.small.bin
+47aec4e8a86c96e305bf138b47b187f1ef647b08ee3048d85565c301285de1b6  fallback.base.small.bin
+3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6  mmproj-F16.gguf

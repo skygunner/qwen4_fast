@@ -94,10 +94,14 @@ CUDA IQ 版支持通过聊天网页或 `/v1/chat/completions` 读取图片。先
         --vision-cpu
 ```
 
-不提供 `--mmproj` 时默认只处理文本。用 `GET /health` 检查 `vision` 字段。图片用 `image_url` 的 Base64 data URL，视频还需本机安装 ffmpeg 和 ffprobe。服务只保留最后一条用户消息中的媒体，追问时需要重新附图。图片和视频请求会清空并跳过文本前缀缓存，相同图像的视觉特征可单独复用。文本请求随后重新建立前缀。
+不提供 `--mmproj` 时默认只处理文本。用 `GET /health` 检查 `vision` 字段。图片用 `image_url` 的 Base64 data URL，视频还需本机安装 ffmpeg 和 ffprobe。服务只保留最后一条用户消息中的媒体，追问时需要重新附图。相同图像可以复用视觉特征，见 `[visten] cache_hit`。启用前缀缓存后，还可以复用图前文本或包含相同图片的检查点，见 `[prefix-cache] reused` 和 `vis_matched`。
 
 ### CPU 视觉的编译和线程数
 
-`--vision-cpu` 选择 CPU 编码，视觉内核的 AVX2 优化需要在编译时启用。部署机为 x86-64 且支持 AVX2、FMA、F16C 时，建议给 nvcc 加上 `-Xcompiler=-mavx2,-mfma,-mf16c`。换机器后重新检测，不能确认支持时使用通用构建。GPU 架构参数 `-arch` 也要与目标显卡匹配。
+[测试数据与复现步骤](benchmarks/iq-vision-cpu/README.md)覆盖了自动选择和强制通用两条路径。
+
+`--vision-cpu` 在加载视觉权重时自动选择矩阵乘法路径。x86 上使用支持函数级指令集的 GCC 或 Clang 构建时，支持 AVX2 的机器会显示 `packed avx2`。没有 AVX2 或使用 MSVC 等未启用此内核的工具链时，会显示 `portable`，仍可使用视觉编码。两条路径都按注意力头连续访问 K/V，并行处理激活函数。无需转换 mmproj 或添加启动参数。
+
+制作通用包时，请使用面向基础 x86-64 的工具链和运行库，避免全局添加 `-mavx2`、`-march=native`。部分发行版的启动对象本身要求 x86-64-v3，旧 CPU 可能在进入程序前就无法加载。Linux 下可用 `readelf -n ./qwen4_fast_iq` 检查声明的 ISA 要求。GPU 架构参数 `-arch` 仍需匹配目标显卡。
 
 默认使用运行库报告的硬件并发数。测试机报告 20 个线程，其他机器会有不同结果。若要限制 CPU 占用，可在启动前设置 `export Q4_CPU_THREADS=8`，取消限制用 `unset Q4_CPU_THREADS`。重启后用新图片查看 `[vision] cpu encode` 日志确认线程数。此设置不改变 MoE 专家线程数。
