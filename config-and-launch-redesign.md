@@ -2,7 +2,7 @@
 
 [Join the upstream discussion in #37](https://github.com/chenwainuo/qwen4_fast/issues/37)
 
-**Discussion draft v2 · No implementation has started.** We would like to agree on behavior with upstream before changing the launcher. All new interfaces below are proposals. The legacy examples describe existing behavior. The only change so far is documentation.
+**Discussion draft v3 · No implementation has started.** We would like to agree on behavior with upstream before changing the launcher. All new interfaces below are proposals. The legacy examples describe existing behavior. The only change so far is documentation.
 
 **What we need from reviewers** — Would you support a shared resolver and a preview command as the first change? Would you keep existing flag names? Is there a workflow this would break? A section number and one example command are enough. The decision table in Section 15 lists our recommendations so nobody needs to design the whole system to respond.
 
@@ -519,6 +519,33 @@ Compare the actual trunk and companion identities, backend, context, KV, PLE pol
 
 For example, if a running process reports Q4IQ and 4096 while the user requested GGUF and 8192, show both differences. Do not send benchmark requests to it. Do not stop an unrelated, unverified or busy process automatically. Retain the existing safety checks for an explicitly requested restart.
 
+### Client discovery after launch
+
+Two nearly identical picker entries can point to one local port. In an OpenCode session the agent read a screenshot, the client profile declared text input only, and the engine logged no visual work despite a loaded projector. HTTP success alone cannot tell us which model ran or whether it received the picture.
+
+```mermaid
+flowchart LR
+    A[Running service] --> B[Discover identity and capabilities]
+    B --> C{Matches profile?}
+    C -->|Yes| D[Preview client changes]
+    C -->|No or unknown| E[Resolve mismatch]
+    D --> F[Explicit apply with backup]
+```
+
+| Field | Proposed behavior |
+|---|---|
+| Provider and label | Separate providers by engine. Distinguish the local selection key, API model ID and display name. Include variant, quantization, context and enabled features in the picker. |
+| Loaded identity | Read IDs from `/v1/models` and active capabilities from `/api/v1/models` where available. Extend runtime status with engine, build, loaded variant and quantization when verifiable. A generic ID or filename alone cannot establish identity. |
+| Capabilities | Advertise image input when the route supports it and the projector is ready. Report tools and reasoning levels separately. Recheck after restart or model swap. |
+| Limits | Distinguish context, default total output and thinking budget. For example, 131072 context, 65536 default output and 16384 thinking. Clients can override defaults. Preserve intentional lower client limits. |
+| Authentication | Report whether loopback requires a key. Offer opt-in local key enforcement and keep remote inference authenticated. Exclude secrets and private model paths from public metadata. |
+
+**Routing proposal.** Publish a canonical model ID and accepted aliases. Allow pinning the loaded model or using an explicit “current model” alias. Keep legacy aliases. Warn on an unknown ID in compatibility mode and offer strict mode returning HTTP 404 with `model_not_found` before generation. Use the same rules for Chat Completions, Responses and Messages. Selecting a label cannot switch weights. Flag shared URLs and verify the active engine before syncing.
+
+**Optional client update.** Extend the connection workflow with a read-only comparison, for example `qwen4 connect opencode --preview`, and an explicit apply action shared with the [GUI proposal](https://github.com/chenwainuo/qwen4_fast/issues/38). Redact credentials, preserve unrelated entries, defaults and variants, and refresh the diff if the file changed. Back up, validate, write atomically and verify the client lists the result. Launch alone never changes client files.
+
+**Acceptance example.** Switch a shared endpoint from a text-only profile to a vision profile. Detect stale capabilities and preview the exact entry. After apply, verify a direct image and an agent screenshot reach vision processing. Repeat with the projector disabled. Distinguish missing client input from media filtered by the API adapter. A second identical sync produces no diff.
+
 ## 12. Migration without breaking existing users
 
 Keep old entry points and add explicit mappings only where needed. The proposed names below can change without changing ownership or precedence.
@@ -629,6 +656,7 @@ Here is our proposed starting position. Please disagree with individual rows, su
 | D5 | Offer one optional TOML base and one profile after confirming Python support. | CLI-only first, or JSON for older Python without new dependencies. |
 | D6 | Verify launch-critical settings before daemon reuse. | For older daemons without enough metadata, require explicit confirmation or another port. |
 | D7 | Preserve existing layouts and add no compulsory migration. | Defer even the optional family layout until installer work begins. |
+| D8 | Share verified runtime discovery and opt-in client sync with the GUI. | Should unknown model IDs warn by default or require an explicit alias? |
 
 **A useful reply can be short.** For example, “D1 yes, D3 keep `--max-seq`, D5 CLI only for now. Our Windows launcher needs paths with spaces.” Examples from Linux, Windows and macOS users, benchmark authors and people maintaining custom launch scripts would be especially useful.
 
