@@ -766,6 +766,32 @@ struct VisionTower {
                 }
             }
 #endif
+#ifndef __AVX2__
+            // tile 4 rows: reuse each W stream 4x, x held in regs; same k/fp32 order as scalar
+            const int RT = 4;
+            for (; r0 + RT <= m1; r0 += RT) {
+                const float* __restrict x0 = x + (size_t)r0 * K;
+                const float* __restrict x1 = x + (size_t)(r0 + 1) * K;
+                const float* __restrict x2 = x + (size_t)(r0 + 2) * K;
+                const float* __restrict x3 = x + (size_t)(r0 + 3) * K;
+                float* __restrict y0 = y + (size_t)r0 * N;
+                float* __restrict y1 = y + (size_t)(r0 + 1) * N;
+                float* __restrict y2 = y + (size_t)(r0 + 2) * N;
+                float* __restrict y3 = y + (size_t)(r0 + 3) * N;
+                if (!beta) for (int n = 0; n < N; ++n) { y0[n] = 0.f; y1[n] = 0.f; y2[n] = 0.f; y3[n] = 0.f; }
+                for (int k = 0; k < K; ++k) {
+                    const float xv0 = x0[k], xv1 = x1[k], xv2 = x2[k], xv3 = x3[k];
+                    const float* __restrict wr = W + (size_t)k * N;
+                    for (int n = 0; n < N; ++n) {
+                        const float wv = wr[n];
+                        y0[n] += xv0 * wv;
+                        y1[n] += xv1 * wv;
+                        y2[n] += xv2 * wv;
+                        y3[n] += xv3 * wv;
+                    }
+                }
+            }
+#endif
             // scalar row fallback (remainder rows, and the whole path without AVX2)
             for (; r0 < m1; ++r0) {
                 const float* __restrict xr = x + (size_t)r0 * K;
