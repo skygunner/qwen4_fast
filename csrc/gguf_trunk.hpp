@@ -16,12 +16,36 @@
 #include <vector>
 #include <unordered_map>
 #include <algorithm>
-#include <dirent.h>
 #include <sys/stat.h>
 
 #include "model_format_iq.hpp"
 
 namespace gguf_trunk {
+// Portable >2GiB seek / file-size (MSVC: _fseeki64/_stat64; POSIX: fseeko/stat).
+// Deliberately not named fseeko(): engine_iq.cu macro-defines that token on Windows.
+inline int seek64(FILE* fp, int64_t off) {
+#ifdef _WIN32
+    return _fseeki64(fp, off, SEEK_SET);
+#else
+    // NB: not std::fseek (32-bit on some targets). ::fseeko here is safe:
+    // engine_iq.cu's `#define fseeko _fseeki64` is Windows-only, and this
+    // branch is compiled out on Windows.
+    return ::fseeko(fp, (off_t)off, SEEK_SET);
+#endif
+}
+inline bool file_size_of(const std::string& path, uint64_t& sz) {
+#ifdef _WIN32
+    struct _stat64 st;
+    if (::_stat64(path.c_str(), &st) != 0) return false;
+#else
+    struct stat st;
+    if (::stat(path.c_str(), &st) != 0) return false;
+#endif
+    if (st.st_size <= 0) return false;
+    sz = (uint64_t)st.st_size;
+    return true;
+}
+inline bool file_exists(const std::string& path) { uint64_t s; return file_size_of(path, s); }
 using namespace q4iq;  // GgmlType values + ggml_blck_size/ggml_type_size
 
 // Architectural dimensions every expected shape derives from. Defaults
@@ -73,12 +97,10 @@ inline float f16_to_f32(uint16_t h) {
     uint32_t u;
     if (exp == 0) {
         if (!frac) { u = sign; }
-        else {  // subnormal: normalize
-            int e = -1; uint32_t f = frac;
-            while (!(f & 0x400u)) { f <<= 1; ++e; }
-            f &= 0x3FFu;
-            u = sign | ((uint32_t)(112 + e) << 23) | (f << 13);
-            if (e > 0) u = sign;  // unreachable safeguard
+        else {  // subnormal: value = frac * 2^-24; normalize mantissa (e is unbiased exp of leading bit)
+            int e = -14; uint32_t f = frac;
+            while (!(f & 0x400u)) { f <<= 1; --e; }
+            u = sign | ((uint32_t)(e + 127) << 23) | ((f & 0x3FFu) << 13);
         }
     } else if (exp == 31) {
         u = sign | 0x7F800000u | (frac << 13);
@@ -233,9 +255,12 @@ public:
         spec = sp;
         if (!parse_shard(path, err)) return false;
         // Discover llama.cpp split siblings: "<base>-00001-of-0000N.gguf".
+        // Exclude the already-open shard by its parsed index (bare filename
+        // would otherwise re-open as "./<same>.gguf" and duplicate tensors).
         const auto sibs = sibling_shards(path);
+        const int self_idx = shard_index_of(path);
         for (const auto& s : sibs) {
-            if (s == path) continue;
+            if (self_idx >= 0 && shard_index_of(s) == self_idx) continue;
             if (!parse_shard(s, err)) return false;
         }
         if (!build_manifest(err)) { close(); return false; }
@@ -268,17 +293,8 @@ public:
                     (int64_t)e.up_off, (int64_t)e.dn_off, (int64_t)e.blob_sz};
                 std::memcpy(dst, meta, sizeof(meta)); return true;
             }
-            case Entry::MoeBlobs: {
-                uint8_t* out = (uint8_t*)dst;
-                std::memset(out, 0, (size_t)e.nbytes);  // zero padding, as packer
-                for (int ex = 0; ex < spec.experts; ++ex) {
-                    uint8_t* b = out + (size_t)ex * e.blob_sz;
-                    if (!read_raw_at(*e.src,  ex * e.ge_sz, b,               (size_t)e.ge_sz, err)) return false;
-                    if (!read_raw_at(*e.src2, ex * e.ue_sz, b + e.up_off,    (size_t)e.ue_sz, err)) return false;
-                    if (!read_raw_at(*e.src3, ex * e.de_sz, b + e.dn_off,    (size_t)e.de_sz, err)) return false;
-                }
-                return true;
-            }
+            case Entry::MoeBlobs:
+                return read_moe_blobs(e, dst, err);
         }
         err = "internal: bad entry kind"; return false;
     }
@@ -291,16 +307,81 @@ private:
     uint64_t alignment_ = 32;
 
     static bool checked_mul(uint64_t a, uint64_t b, uint64_t& r) {
-        __uint128_t v = (__uint128_t)a * b;
-        if (v > UINT64_MAX) return false;
-        r = (uint64_t)v; return true;
+        if (a && b > UINT64_MAX / a) return false;
+        r = a * b; return true;
+    }
+    // Sequential expert read: projection-major (gate, then up, then down),
+    // experts forward within each projection. Each source tensor is read
+    // front-to-back, so reads in a shard are (near-)sequential instead of
+    // gate/up/down-per-expert scattered seeks. Writes go straight into the
+    // caller's preallocated layer slots (no model-size temporary); padding
+    // gaps are zeroed only when a gap actually exists.
+    bool read_moe_blobs(const Entry& e, void* dst, std::string& err) const {
+        uint8_t* out = (uint8_t*)dst;
+        const TensorInfo* srcs[3] = {e.src, e.src2, e.src3};
+        const uint64_t esz[3] = {e.ge_sz, e.ue_sz, e.de_sz};
+        const uint64_t offs[3] = {0, e.up_off, e.dn_off};
+        for (int p = 0; p < 3; ++p) {
+            if (p > 0 && offs[p] > offs[p - 1] + esz[p - 1]) {
+                // zero the padding gap before this projection (only if any)
+                const uint64_t gap = offs[p] - (offs[p - 1] + esz[p - 1]);
+                for (int ex = 0; ex < spec.experts; ++ex)
+                    std::memset(out + (size_t)ex * e.blob_sz + offs[p - 1] + esz[p - 1], 0, (size_t)gap);
+            }
+            if (!read_sequential_experts(*srcs[p], esz[p], out, e.blob_sz, offs[p], err)) return false;
+        }
+        if (e.blob_sz > e.dn_off + e.de_sz)
+            for (int ex = 0; ex < spec.experts; ++ex)
+                std::memset(out + (size_t)ex * e.blob_sz + e.dn_off + e.de_sz, 0,
+                            (size_t)(e.blob_sz - (e.dn_off + e.de_sz)));
+        return true;
+    }
+    // Stream one expert tensor front-to-back into strided dst slots.
+    bool read_sequential_experts(const TensorInfo& t, uint64_t esz, uint8_t* out,
+                                   uint64_t blob_sz, uint64_t slot_off, std::string& err) const {
+        if (esz == 0 || esz > t.nbytes) { err = "bad expert slice size: " + t.name; return false; }
+        if (t.shard < 0 || (size_t)t.shard >= shards_.size() || !shards_[t.shard].fp) { err = "bad shard"; return false; }
+        const Shard& s = shards_[t.shard];
+        if (t.abs_off > s.size || t.nbytes > s.size - t.abs_off) { err = "read past end of GGUF shard"; return false; }
+        if (esz > t.nbytes / (uint64_t)spec.experts) { err = "expert slice size mismatch: " + t.name; return false; }
+        FILE* fp = s.fp;
+        if (seek64(fp, (int64_t)t.abs_off) != 0) { err = "seek failed in GGUF"; return false; }
+        // Bounded staging buffer (128 KiB): filled sequentially (no per-chunk
+        // seek -- file position advances with fread), copied to slots.
+        std::vector<uint8_t> stage(1 << 17);
+        uint64_t remaining = esz * (uint64_t)spec.experts;
+        uint8_t* p = stage.data();
+        size_t have = 0;
+        for (int ex = 0; ex < spec.experts; ++ex) {
+            uint8_t* slot = out + (size_t)ex * blob_sz + slot_off;
+            uint64_t need = esz;
+            while (need > 0) {
+                if (have == 0) {
+                    if (remaining == 0) { err = "short expert tensor: " + t.name; return false; }
+                    const size_t want = (size_t)std::min<uint64_t>(remaining, stage.size());
+                    size_t got = 0;
+                    while (got < want) {
+                        const size_t g = std::fread(p + got, 1, want - got, fp);
+                        if (!g) { err = "short read in GGUF"; return false; }
+                        got += g;
+                    }
+                    remaining -= want; have = want;
+                }
+                const size_t take = (size_t)std::min<uint64_t>(need, have);
+                std::memcpy(slot, p, take);
+                slot += take; need -= take;
+                if (take < have) std::memmove(p, p + take, have - take);
+                have -= take;
+            }
+        }
+        return true;
     }
     bool read_exact(int shard, uint64_t off, void* dst, size_t n, std::string& err) const {
         if (shard < 0 || (size_t)shard >= shards_.size() || !shards_[shard].fp) { err = "bad shard"; return false; }
         const Shard& s = shards_[shard];
         if (off > s.size || (uint64_t)n > s.size - off) { err = "read past end of GGUF shard"; return false; }
         FILE* fp = s.fp;
-        if (::fseeko(fp, (int64_t)off, SEEK_SET) != 0) { err = "seek failed in GGUF"; return false; }
+        if (seek64(fp, (int64_t)off) != 0) { err = "seek failed in GGUF"; return false; }
         uint8_t* p = (uint8_t*)dst; size_t done = 0;
         while (done < n) {
             const size_t got = std::fread(p + done, 1, n - done, fp);
@@ -372,25 +453,40 @@ private:
     }
 
     // ---- shard discovery: "<dir>/<base>-00001-of-0000N.gguf" siblings ----
+    static size_t base_name_off(const std::string& path) {
+        const size_t s = path.find_last_of("/\\");
+        return (s == std::string::npos) ? 0 : s + 1;
+    }
+    // Parsed 5-digit shard index of a split filename, or -1. Matches both
+    // '/' and '\\' separators (Windows paths).
+    static int shard_index_of(const std::string& path) {
+        const std::string name = path.substr(base_name_off(path));
+        const size_t of = name.find("-of-");
+        if (of == std::string::npos || of < 5 || name.size() < of + 9) return -1;
+        const std::string idx = name.substr(of - 5, 5);
+        for (char c : idx) if (c < '0' || c > '9') return -1;
+        return std::atoi(idx.c_str());
+    }
     static std::vector<std::string> sibling_shards(const std::string& path) {
         std::vector<std::string> out;
-        const size_t slash = path.find_last_of('/');
+        const size_t slash = path.find_last_of("/\\");
         const std::string name = (slash == std::string::npos) ? path : path.substr(slash + 1);
         const size_t of = name.find("-of-");
-        if (of == std::string::npos || of < 6) return out;
-        // 5-digit shard index immediately before "-of-"
+        if (of == std::string::npos || of < 5 || name.size() < of + 9) return out;
         const std::string idx = name.substr(of - 5, 5);
         for (char c : idx) if (c < '0' || c > '9') return out;
         const std::string total = name.substr(of + 4, 5);
         for (char c : total) if (c < '0' || c > '9') return out;
         const int ntot = std::atoi(total.c_str());
         if (ntot <= 0 || ntot > 9999) return out;
-        const std::string dir = (slash == std::string::npos) ? "." : path.substr(0, slash);
+        // Bare filename (no separator): siblings are in cwd -- NOT "./name",
+        // which string-differs from `path` and double-opens the same shard.
+        const bool bare = (slash == std::string::npos);
+        const std::string dir = bare ? std::string() : path.substr(0, slash + 1);
         for (int i = 1; i <= ntot; ++i) {
             char num[16]; std::snprintf(num, sizeof(num), "%05d", i);
-            const std::string cand = dir + "/" + name.substr(0, of - 5) + num + name.substr(of);
-            struct stat st;
-            if (::stat(cand.c_str(), &st) == 0) out.push_back(cand);
+            const std::string cand = dir + name.substr(0, of - 5) + num + name.substr(of);
+            if (file_exists(cand)) out.push_back(cand);
         }
         return out;
     }
@@ -445,7 +541,7 @@ private:
                 }
                 for (uint64_t i = 0; i < n; ++i) {
                     if (et == 8) { std::string s; if (!c.str(s)) return false; continue; }
-                    int64_t v;
+                    int64_t v = 0;
                     if (capture) {
                         uint8_t b[8] = {0};
                         if (!c.take(b, esz)) return false;
@@ -457,7 +553,6 @@ private:
                     } else {
                         uint8_t b[8];
                         if (!c.take(b, esz)) return false;
-                        (void)v;
                     }
                 }
                 return true;
@@ -469,9 +564,8 @@ private:
     bool parse_shard(const std::string& path, std::string& err) {
         FILE* fp = std::fopen(path.c_str(), "rb");
         if (!fp) { err = "cannot open GGUF: " + path; return false; }
-        struct stat st;
-        if (::stat(path.c_str(), &st) != 0 || st.st_size <= 0) { std::fclose(fp); err = "cannot stat GGUF: " + path; return false; }
-        const uint64_t fsize = (uint64_t)st.st_size;
+        uint64_t fsize = 0;
+        if (!file_size_of(path, fsize)) { std::fclose(fp); err = "cannot stat GGUF: " + path; return false; }
         // Header region is parsed from a bounded in-memory prefix; tensor
         // payloads are never loaded wholesale.
         const uint64_t hdr_cap = std::min<uint64_t>(fsize, 64ULL << 20);
@@ -518,7 +612,6 @@ private:
         const uint64_t data_start = (c.pos + align - 1) & ~(align - 1);
         if (data_start > fsize) { std::fclose(fp); err = "GGUF data start past EOF: " + path; return false; }
         const int shard_idx = (int)shards_.size();
-        uint64_t abs_end_max = 0;
         for (const auto& ri : infos) {
             TensorInfo t;
             t.name = ri.name; t.type = ri.type; t.ndim = ri.ndim; t.shard = shard_idx;
@@ -535,12 +628,10 @@ private:
                 if (bs > 1 && numel % bs) { std::fclose(fp); err = "GGUF tensor numel not block-aligned: " + ri.name; return false; }
                 if (!checked_mul(numel / bs, tb, t.nbytes)) { std::fclose(fp); err = "GGUF tensor size overflow: " + ri.name; return false; }
                 if (t.abs_off > fsize || t.nbytes > fsize - t.abs_off) { std::fclose(fp); err = "GGUF tensor extends past EOF: " + ri.name + " in " + path; return false; }
-                abs_end_max = std::max(abs_end_max, t.abs_off + t.nbytes);
             }
             if (tensors_.count(t.name)) { std::fclose(fp); err = "duplicate tensor across shards: " + t.name; return false; }
             tensors_[t.name] = t;
         }
-        (void)abs_end_max;
         shards_.push_back(Shard{fp, fsize});
         return true;
     }

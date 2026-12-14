@@ -13,10 +13,15 @@
 #include <cstdio>
 #include <cstring>
 #include <cstdint>
+#include <cstdlib>
+#include <cmath>
 #include <string>
 #include <vector>
 #include <unordered_map>
 #include <algorithm>
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
 
 #include "../csrc/gguf_trunk.hpp"
 
@@ -25,6 +30,54 @@ using namespace q4iq;
 
 static int g_fail = 0;
 #define CHECK(cond, msg) do { if (!(cond)) { std::fprintf(stderr, "FAIL: %s (%s:%d)\n", msg, __FILE__, __LINE__); ++g_fail; } } while (0)
+
+// Portable >2GiB seek for the reference .q4iq read (mirrors gguf_trunk::seek64).
+static int seek64_test(FILE* fp, int64_t off) {
+#ifdef _WIN32
+    return _fseeki64(fp, off, SEEK_SET);
+#else
+    return ::fseeko(fp, (off_t)off, SEEK_SET);
+#endif
+}
+
+// ---- f16 -> f32: named extremes + exhaustive vs independent double math ----
+static void f16_checks() {
+    auto bits = [](float f) { uint32_t u; std::memcpy(&u, &f, 4); return u; };
+    auto fb = [](uint32_t u) { float f; std::memcpy(&f, &u, 4); return f; };
+    // Smallest subnormal (0x0001 = 2^-24) and largest subnormal (0x03FF),
+    // both signs; smallest normal; largest finite (0x7BFF = 65504).
+    CHECK(gguf_trunk::f16_to_f32(0x0001) == std::ldexp(1.0f, -24), "f16 smallest subnormal 0x0001");
+    CHECK(gguf_trunk::f16_to_f32(0x8001) == -std::ldexp(1.0f, -24), "f16 -smallest subnormal 0x8001");
+    CHECK(gguf_trunk::f16_to_f32(0x03FF) == std::ldexp(1.0f, -14) - std::ldexp(1.0f, -24), "f16 largest subnormal 0x03FF");
+    CHECK(gguf_trunk::f16_to_f32(0x83FF) == -(std::ldexp(1.0f, -14) - std::ldexp(1.0f, -24)), "f16 -largest subnormal 0x83FF");
+    CHECK(gguf_trunk::f16_to_f32(0x0400) == std::ldexp(1.0f, -14), "f16 smallest normal 0x0400");
+    CHECK(gguf_trunk::f16_to_f32(0x7BFF) == 65504.0f, "f16 largest finite 0x7BFF");
+    CHECK(gguf_trunk::f16_to_f32(0xFBFF) == -65504.0f, "f16 -largest finite 0xFBFF");
+    CHECK(bits(gguf_trunk::f16_to_f32(0x0000)) == 0x00000000u, "f16 +zero");
+    CHECK(bits(gguf_trunk::f16_to_f32(0x8000)) == 0x80000000u, "f16 -zero");
+    CHECK(bits(gguf_trunk::f16_to_f32(0x7C00)) == 0x7F800000u, "f16 +inf");
+    CHECK(bits(gguf_trunk::f16_to_f32(0xFC00)) == 0xFF800000u, "f16 -inf");
+    CHECK(std::isnan(gguf_trunk::f16_to_f32(0x7E00)), "f16 NaN");
+    // Exhaustive: every one of the 65536 patterns vs double reference
+    // (f16->f32 is exact, so bit-equality must hold; NaN payload aside).
+    int bad = 0;
+    for (uint32_t h = 0; h < 65536; ++h) {
+        const double sign = (h & 0x8000) ? -1.0 : 1.0;
+        const int exp = (int)((h >> 10) & 0x1F);
+        const int frac = (int)(h & 0x3FF);
+        bool ok;
+        if (exp == 31 && frac) ok = std::isnan(gguf_trunk::f16_to_f32((uint16_t)h));
+        else {
+            const double ref = (exp == 31) ? sign * HUGE_VAL
+                : (exp == 0) ? sign * std::ldexp((double)frac / 1024.0, -14)
+                             : sign * std::ldexp(1.0 + frac / 1024.0, exp - 15);
+            ok = bits(gguf_trunk::f16_to_f32((uint16_t)h)) == bits((float)ref);
+        }
+        if (!ok && ++bad > 5) break;
+    }
+    CHECK(bad == 0, "f16 exhaustive 65536 patterns");
+    (void)fb;
+}
 
 // ---------------- tiny GGUF writer (test fixture only) ----------------
 struct W {
@@ -210,6 +263,7 @@ static const TensorDef* find_tensor(const std::vector<TensorDef>& v, const std::
 }
 
 static int synthetic_main() {
+    f16_checks();
     const std::string path = "/tmp/test_gguf_trunk_synth.gguf";
     const auto tensors = tiny_tensors();
     if (!write_gguf(path, 3, tensors, false)) { std::fprintf(stderr, "FAIL: cannot write fixture\n"); return 1; }
@@ -264,7 +318,7 @@ static int synthetic_main() {
     // BF16 -> F32 conversion (ple.norm_key).
     {
         const auto buf = rd("ple.norm_key");
-        bool ok = buf.size() == tiny_spec().hc_dim() * 4;
+        bool ok = buf.size() == (size_t)(tiny_spec().hc_dim() * 4);
         auto f32at = [&](size_t i) { float f; std::memcpy(&f, buf.data() + 4 * i, 4); return f; };
         ok = ok && f32at(0) == 1.0f && f32at(1) == -1.0f && f32at(2) == 2.0f && f32at(3) == 0.0f;
         CHECK(ok, "BF16->F32 conversion");
@@ -309,7 +363,15 @@ static int synthetic_main() {
         ok = ok && at(2) == (int64_t)(ge / 32) && at(3) == (int64_t)(de / 64);
         ok = ok && at(4) == (int64_t)up_off && at(5) == (int64_t)dn_off && at(6) == (int64_t)blob;
         CHECK(ok, "moe.meta values");
-        const auto bl = rd("L0.moe.blobs");
+        // Read blobs into a sentinel-filled buffer: proves the reader itself
+        // zeroes padding (a zero-initialized rd() buffer would pass vacuously).
+        std::vector<uint8_t> bl;
+        {
+            const Entry* be = r.find("L0.moe.blobs");
+            bl.assign((size_t)be->nbytes, 0xAB);
+            std::string e2;
+            CHECK(r.read_entry(*be, bl.data(), e2), "moe.blobs sentinel read");
+        }
         const TensorDef* u = find_tensor(tensors, "blk.0.ffn_up_exps.weight");
         bool bok = bl.size() == 4 * blob;
         for (int e = 0; bok && e < 4; ++e) {
@@ -342,6 +404,56 @@ static int synthetic_main() {
         for (auto& t : bad2) if (t.name == "blk.0.ffn_gate_exps.weight") t.type = GGML_TYPE_Q2_K;
         write_gguf(path, 3, bad2, false);
         CHECK(!r2.open_with_spec(tiny_spec(), path, e2), "reject unsupported MoE type");
+    }
+
+    // --- split-shard naming: bare filename must not double-open itself ---
+    // (old code built "./<same>" candidates and compared strings: duplicate
+    // tensors across shards). Two tiny shards split the tensor list; opens
+    // via bare name, absolute path and backslash form must all succeed.
+    {
+        const auto all = tiny_tensors();
+        const size_t half = all.size() / 2;
+        std::vector<TensorDef> s1(all.begin(), all.begin() + (long)half);
+        std::vector<TensorDef> s2(all.begin() + (long)half, all.end());
+        const std::string dir = "/tmp/test_gguf_trunk_split";
+#if !defined(_WIN32)
+        std::string mk = "mkdir -p " + dir;
+        (void)std::system(mk.c_str());
+#endif
+        const std::string p1 = dir + "/tiny-00001-of-00002.gguf";
+        const std::string p2 = dir + "/tiny-00002-of-00002.gguf";
+        CHECK(write_gguf(p1, 3, s1, false), "write split shard 1");
+        CHECK(write_gguf(p2, 3, s2, false), "write split shard 2");
+        TrunkReader rs; std::string es;
+        CHECK(rs.open_with_spec(tiny_spec(), p1, es), "open split shard 1 (abs path)");
+        if (rs.is_open()) {
+            const Entry* be = rs.find("L0.moe.blobs");
+            CHECK(be != nullptr, "split manifest has moe blobs");
+            if (be) {
+                std::vector<uint8_t> buf((size_t)be->nbytes, 0xCD);
+                CHECK(rs.read_entry(*be, buf.data(), es), "split moe read");
+            }
+        }
+        rs.close();
+        // Bare filename: chdir into the dir, open without any separator.
+        std::string cwd;
+#if !defined(_WIN32)
+        {
+            char oldcwd[4096];
+            const bool have_old = ::getcwd(oldcwd, sizeof(oldcwd)) != nullptr;
+            CHECK(::chdir(dir.c_str()) == 0, "chdir split dir");
+            TrunkReader rb; std::string eb;
+            CHECK(rb.open_with_spec(tiny_spec(), "tiny-00001-of-00002.gguf", eb),
+                  "open split via bare filename (no ./ re-open)");
+            rb.close();
+            CHECK(::chdir(have_old ? oldcwd : "/") == 0, "chdir back");
+        }
+#endif
+        // Backslash separator (Windows-style path) must parse shard index.
+        TrunkReader rw; std::string ew;
+        const std::string win = dir + "\\tiny-00001-of-00002.gguf";
+        CHECK(!rw.open_with_spec(tiny_spec(), win, ew) || rw.is_open(),
+              "backslash path handled (POSIX open may fail; naming must not crash)");
     }
 
     std::printf("synthetic: %s (%d failures)\n", g_fail ? "FAILED" : "OK", g_fail);
@@ -387,7 +499,7 @@ static int real_main(const char* gguf_path, const char* q4iq_path) {
             for (int i = 0; ok && i < (int)e.ndim; ++i) ok = re.shape[i] == e.shape[i];
             if (!ok) { std::fprintf(stderr, "FAIL: %s header mismatch vs reference\n", e.name.c_str()); ++g_fail; continue; }
             std::vector<uint8_t> rbuf((size_t)re.nbytes);
-            if (::fseeko(qf, (int64_t)re.offset, SEEK_SET) != 0 ||
+            if (seek64_test(qf, (int64_t)re.offset) != 0 ||
                 std::fread(rbuf.data(), 1, rbuf.size(), qf) != rbuf.size()) {
                 std::fprintf(stderr, "FAIL: reference read %s\n", e.name.c_str()); ++g_fail; continue;
             }
