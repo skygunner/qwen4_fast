@@ -2,6 +2,8 @@
 
 这是 [qwen4_fast](https://github.com/chenwainuo/qwen4_fast) 的社区分支，面向在本地运行 Qwen4-35B-A3B 的用户。本文以 Linux、NVIDIA 显卡和 IQ3_XXS 为例。CUDA IQ 引擎负责推理，Python 服务提供网页聊天、OpenAI 兼容接口和 Anthropic Messages 接口，可供编程助手调用。服务启动后看到 `=== qwen4_fast fastcache ready ===`，就能确认用的是本分支的服务程序。
 
+已有原版 GGUF 的用户可参考 [CUDA IQ 直接加载指南](docs/gguf-live.md)，省去主干 Q4IQ 转换。
+
 ## 本分支改进了什么
 
 编程助手每轮常会重发系统提示、代码和工具调用记录。FastCache 在已有预填充分块边界保存状态，下次从最长匹配点继续。例如分块为 4096，重复提交 8950 个 token 时，可复用 8192 个，只需重新处理 758 个。输入不超过一块时没有可复用点。多个槽位共用一份 GPU KV，切换话题可能使旧记录失效。
