@@ -1,0 +1,8 @@
+exact
+[vision] cpu encode 80x50 patches: 49.08 s (20 threads)
+forward_cpu ok=1 49.082s (80x50)
+459a7e3614cfc8fc8b6bfc4c5ce38a14da1e755ee5d7c80fdfe64b56816cc0a4  exact.emb
+accept
+[vision] cpu encode 80x50 patches: 43.84 s (20 threads)
+forward_cpu ok=1 43.840s (80x50)
+459a7e3614cfc8fc8b6bfc4c5ce38a14da1e755ee5d7c80fdfe64b56816cc0a4  accept.emb

@@ -1,0 +1,10 @@
+text-only long: reused=0 expected=0 prefilled=16292 tokens=MATCH [366, 4056, 946, 12, 27, 13, 447, 19134] vs [366, 4056, 946, 12, 27, 13, 447, 19134]
+red first: reused=8192 expected=8192 prefilled=8244 tokens=MATCH [366, 4056, 946, 13, 198, 510, 82, 29] vs [366, 4056, 946, 13, 198, 510, 82, 29]
+red repeat: reused=16384 expected=16384 prefilled=52 tokens=MATCH [366, 4056, 946, 13, 198, 510, 82, 29] vs [366, 4056, 946, 13, 198, 510, 82, 29]
+blue switch: reused=8192 expected=8192 prefilled=8244 tokens=MATCH [366, 365, 903, 82, 13, 198, 256, 672] vs [366, 365, 903, 82, 13, 198, 256, 672]
+video red/blue: reused=8192 expected=8192 prefilled=8244 tokens=MATCH [82, 14, 26, 62, 220, 17, 15, 15] vs [82, 14, 26, 62, 220, 17, 15, 15]
+video 2nd frame changed: reused=8192 expected=8192 prefilled=8244 tokens=MATCH [82, 14, 26, 62, 220, 17, 15, 15] vs [82, 14, 26, 62, 220, 17, 15, 15]
+same pads, p0 changed: reused=8192 expected=8192 prefilled=8244 tokens=MATCH [82, 14, 26, 62, 220, 17, 15, 15] vs [82, 14, 26, 62, 220, 17, 15, 15]
+image removed (text-only): reused=8192 expected=8192 prefilled=8100 tokens=MATCH [366, 4056, 946, 12, 27, 13, 447, 19134] vs [366, 4056, 946, 12, 27, 13, 447, 19134]
+red after text-only: reused=8192 expected=8192 prefilled=8244 tokens=MATCH [366, 4056, 946, 13, 198, 510, 82, 29] vs [366, 4056, 946, 13, 198, 510, 82, 29]
+PASS

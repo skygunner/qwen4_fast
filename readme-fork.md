@@ -63,6 +63,14 @@ QWEN4_MODELS_DIR="$HOME/.qwen4_fast/models" \
 
 看日志时，`[prefix-cache] reused` 表示复用的 token 数，`prefilled` 表示本轮实际处理量。Direct 示例还会把日志保存到 `./logs/`。
 
+**多模态复用**　建议开启至少两个槽位。首次图片之前有完整的预填充分块时，引擎可以保留一份图前检查点。重复发送同一图片可复用跨图检查点。换图、更改视频帧或视觉位置时，只有变化前的匹配前缀可复用。检查点依赖当前仍在显存中的 KV，无法同时保留任意分叉。
+
+- `[visten] cache_hit` 只表示复用视觉编码结果。视觉缓存最多 12 项，满时淘汰最近最少使用的一项。为逐字节核验像素，缓存会在内存中保留 RGB 输入，直至淘汰或进程退出。
+- `[prefix-cache] reused=73728 prefilled=772 reason=hit vis_matched=1` 表示复用部分覆盖了一个图像组。命中且 `vis_matched=0` 表示仅复用了文本。未命中的 `miss-text` 和 `miss-vis` 区分请求类型，`malformed` 表示视觉布局异常，跳过检查点读写。
+- `--pf-chunk` 仍决定检查点粒度。较小分块可以缩短未复用尾部，也会改变预填充性能。不要把 `--prefix-cache-slots` 当作分块大小。
+
+[实测与复测方法](benchmarks/iq-vision-prefix-sm86/README.md)
+
 ## 可选视觉输入
 
 CUDA IQ 版支持通过聊天网页或 `/v1/chat/completions` 读取图片。先在服务环境安装 Pillow，准备与 Qwen4-35B-A3B 匹配的 `mmproj-F16.gguf`。将以下两行放进启动脚本的 `--engine-cmd` 引号内，确认文件位于模型目录。显存紧张时建议保留第二行，用 CPU 编码图像。省略第二行走 GPU 视觉路径，需要更多可用显存。
