@@ -3565,9 +3565,9 @@ struct Qwen4IQEngine {
                 }
                 CUDA_CHECK(cudaEventSynchronize(ple_stage_ev));
                 memcpy(h_ple_stage, ple_prefetch_stage.data(), (size_t)B * PLE_NUM_HEADS * ple_row_bytes);
-            } else if (ple_direct_mode && ple_prefetch && B >= 512 && p == 0 && B == N) {
-                // Single-chunk prefill: overlap the whole direct staging with embed/L0.
-                single_ple = std::async(std::launch::async, [this, toks = ids.data(), B] {
+            } else if (ple_direct_mode && ple_prefetch && B >= 512 && p == start_pos && p + B == N) {
+                // Single-chunk prefill (cold or prefix-cache hit): overlap the whole direct staging with embed/L0.
+                single_ple = std::async(std::launch::async, [this, toks = ids.data() + p, B] {
                     ple_stage_batch(toks, B, nullptr);
                 });
                 if (ple_debug) ++ple_prefetch_batches;
