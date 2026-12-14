@@ -345,34 +345,14 @@ private:
         if (t.abs_off > s.size || t.nbytes > s.size - t.abs_off) { err = "read past end of GGUF shard"; return false; }
         if (esz > t.nbytes / (uint64_t)spec.experts) { err = "expert slice size mismatch: " + t.name; return false; }
         FILE* fp = s.fp;
+        uint64_t total = 0;
+        if (spec.experts <= 0 || !checked_mul(esz, (uint64_t)spec.experts, total) || total != t.nbytes) {
+            err = "expert slice size does not cover tensor: " + t.name; return false;
+        }
         if (seek64(fp, (int64_t)t.abs_off) != 0) { err = "seek failed in GGUF"; return false; }
-        // Bounded staging buffer (128 KiB): filled sequentially (no per-chunk
-        // seek -- file position advances with fread), copied to slots.
-        std::vector<uint8_t> stage(1 << 17);
-        uint64_t remaining = esz * (uint64_t)spec.experts;
-        uint8_t* p = stage.data();
-        size_t have = 0;
         for (int ex = 0; ex < spec.experts; ++ex) {
             uint8_t* slot = out + (size_t)ex * blob_sz + slot_off;
-            uint64_t need = esz;
-            while (need > 0) {
-                if (have == 0) {
-                    if (remaining == 0) { err = "short expert tensor: " + t.name; return false; }
-                    const size_t want = (size_t)std::min<uint64_t>(remaining, stage.size());
-                    size_t got = 0;
-                    while (got < want) {
-                        const size_t g = std::fread(p + got, 1, want - got, fp);
-                        if (!g) { err = "short read in GGUF"; return false; }
-                        got += g;
-                    }
-                    remaining -= want; have = want;
-                }
-                const size_t take = (size_t)std::min<uint64_t>(need, have);
-                std::memcpy(slot, p, take);
-                slot += take; need -= take;
-                if (take < have) std::memmove(p, p + take, have - take);
-                have -= take;
-            }
+            if (std::fread(slot, 1, (size_t)esz, fp) != (size_t)esz) { err = "short read in GGUF"; return false; }
         }
         return true;
     }
