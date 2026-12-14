@@ -26,6 +26,21 @@
 
 namespace q4iq {
 
+// Exact visual identity of one image group, for multimodal prefix caching.
+// `first` is the absolute token position of the group's first pad token, `p0`
+// its IMROPE origin, `serial` the monotonic identity of the encoded embedding
+// (bumped on every re-encode). A checkpoint stores only records with
+// first < pos and may be reused only when those records equal the new
+// request's records filtered the same way -- so text-only checkpoints stay
+// reusable across changed images, while checkpoints covering an image require
+// the exact same encoded image. No hashes anywhere: equality is exact.
+struct VisRec {
+    int first = 0;
+    uint64_t serial = 0;
+    int p0 = 0;
+    bool operator==(const VisRec& o) const { return first == o.first && serial == o.serial && p0 == o.p0; }
+};
+
 // Adapted from upstream qwen4_fast PR #8 (boxabirds) and PR #6 (antondziuin)
 // for this fork: opt-in slots; fork BF16-direct PLE + hybrid adaptive DMA +
 // DFlash2 tree state are preserved at the call sites in engine_iq.cu.
@@ -55,6 +70,7 @@ struct HybridPrefixCache {
         int pos = 0; // token count captured (always > 0 and pos % 64 == 0 when valid)
         uint64_t stamp = 0;
         std::vector<int64_t> prefix_ids;
+        std::vector<VisRec> vis_recs; // visual records with first < pos (empty = text-only prefix)
         uint8_t* h_blob = nullptr;
         size_t blob_bytes = 0;
         bool has_df = false;
@@ -136,6 +152,7 @@ struct HybridPrefixCache {
         for (auto& s : slots) {
             s.pos = 0;
             s.prefix_ids.clear();
+            s.vis_recs.clear();
         }
     }
 
@@ -146,13 +163,17 @@ struct HybridPrefixCache {
             if (s.pos > valid_len) {
                 s.pos = 0;
                 s.prefix_ids.clear();
+                s.vis_recs.clear();
             }
         }
     }
 
-    // Find the deepest slot whose prefix_ids exactly match new_ids, with
-    // pos < new_ids.size() so at least 1 token remains for prefill.
-    int find_best_slot(const std::vector<int64_t>& new_ids) const {
+    // Find the deepest slot whose prefix_ids exactly match new_ids AND whose
+    // visual records exactly equal new_recs filtered to first < s.pos, with
+    // pos < new_ids.size() so at least 1 token remains for prefill. Text-only
+    // slots (empty vis_recs) match any request at positions before its first
+    // image; slots covering images require the exact same encoded images.
+    int find_best_slot(const std::vector<int64_t>& new_ids, const std::vector<VisRec>& new_recs) const {
         if (!enabled || new_ids.size() <= 64) return -1;
         int best_idx = -1;
         int best_pos = 0;
@@ -160,11 +181,18 @@ struct HybridPrefixCache {
             const Slot& s = slots[i];
             if (s.pos <= 0 || (size_t)s.pos >= new_ids.size()) continue;
             if ((int)s.prefix_ids.size() != s.pos) continue;
-            if (std::memcmp(s.prefix_ids.data(), new_ids.data(), (size_t)s.pos * sizeof(int64_t)) == 0) {
-                if (s.pos > best_pos) {
-                    best_pos = s.pos;
-                    best_idx = i;
-                }
+            if (std::memcmp(s.prefix_ids.data(), new_ids.data(), (size_t)s.pos * sizeof(int64_t)) != 0) continue;
+            size_t j = 0;
+            bool vis_ok = true;
+            for (const auto& r : new_recs) {
+                if (r.first >= s.pos) continue;  // image lies entirely after this checkpoint
+                if (j >= s.vis_recs.size() || !(r == s.vis_recs[j])) { vis_ok = false; break; }
+                ++j;
+            }
+            if (!vis_ok || j != s.vis_recs.size()) continue;
+            if (s.pos > best_pos) {
+                best_pos = s.pos;
+                best_idx = i;
             }
         }
         return best_idx;
@@ -202,7 +230,8 @@ struct HybridPrefixCache {
         __nv_bfloat16* const* d_df_k_cache,
         __nv_bfloat16* const* d_df_v_cache,
         bool has_dflash,
-        cudaStream_t stream
+        cudaStream_t stream,
+        const std::vector<VisRec>& live_recs
     ) {
         if (!enabled || pos <= 0 || (pos & 63) != 0) return;
         int idx = choose_victim_slot(pos);
@@ -210,6 +239,11 @@ struct HybridPrefixCache {
         s.pos = pos;
         s.stamp = ++clock_tick;
         s.prefix_ids.assign(tokens_ptr, tokens_ptr + pos);
+        // store only the images this checkpoint actually covers
+        s.vis_recs.clear();
+        for (const auto& r : live_recs) {
+            if (r.first < pos) s.vis_recs.push_back(r);
+        }
 
         for (int i = 0; i < 30; ++i) {
             CUDA_CHECK(cudaMemcpyAsync(s.h_blob + s.off_gdn_state + (size_t)i * GDN_STATE_BYTES,
