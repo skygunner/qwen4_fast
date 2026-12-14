@@ -55,3 +55,9 @@ python3 tests/check_iq_vision_prefix.py --pf-chunk 8192 ./qwen4_fast_iq \
   --dflash "$M/dflash2_q4.q4iq" --expert-profile profiles/expert_profile_q4ep.bin \
   --max-seq 131072 --kv int8
 ```
+
+## OpenCode field run / OpenCode 实际任务
+
+[Sanitized counters](opencode.tsv) from 16 image-bearing Chat Completions requests with the Swift configuration above. The CPU encoder used 20 threads, 72 × 54 patches per image. All 16 requests reused a prefix. Of 1,268,206 input tokens, 1,179,648 were reused (93.02%) and 88,558 prefilled. Eight checkpoints included two visual groups, one included one, seven included none. Separately, image encoding hit 22 of 29 times. Seven misses cost 290.77 s in total. This single workload measures work avoided, not end-to-end speedup or answer accuracy.
+
+同一配置下，16 次带图片的请求全部命中前缀，合计复用 93.02% 的输入。图片编码缓存独立计数，29 次图片输入中命中 22 次，7 次未命中共耗时 290.77 秒。首次编码仍是瓶颈。此表仅含计数与耗时，未收录截图、提示词或工具输出。
