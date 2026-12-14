@@ -2,11 +2,27 @@
 
 [Join the upstream discussion in #37](https://github.com/chenwainuo/qwen4_fast/issues/37)
 
-**Discussion draft v3 · No implementation has started.** We would like to agree on behavior with upstream before changing the launcher. All new interfaces below are proposals. The legacy examples describe existing behavior. The only change so far is documentation.
+## Phase 1 review
 
-**What we need from reviewers** — Would you support a shared resolver and a preview command as the first change? Would you keep existing flag names? Is there a workflow this would break? A section number and one example command are enough. The decision table in Section 15 lists our recommendations so nobody needs to design the whole system to respond.
+Following [the maintainer's feedback](https://github.com/chenwainuo/qwen4_fast/issues/37#issuecomment-7686637856), Phase 1 is split into three independent PRs against upstream `main`. Please start with the resolver. Each PR can be tested on its own branch. For the CUDA IQ examples, set `TRUNK` to a local GGUF or Q4IQ path.
 
-**中文摘要**　我们建议让 CLI、服务和基准测试共用一套启动配置，用户只指定一次模型和运行参数。先保留现有脚本和原生入口，统一参数解析，提供启动预览，再讨论是否采用 TOML 和运行配置。下文用同一个 BF16 PLE、8K 预填充分块的案例，从文件路径一直追到引擎参数、服务复用和验收。所有新接口均为提议，等待上游与使用者达成共识后再开发。
+| PR | What to check on that branch |
+|---|---|
+| [#40 · Shared resolver and preview](https://github.com/chenwainuo/qwen4_fast/pull/40) | Run `python3 tools/serve.py --dry-run --json` and compare the built-in worker's `argv` with your usual launch. |
+| [#41 · CUDA IQ prefill size](https://github.com/chenwainuo/qwen4_fast/pull/41) | Launch with `python3 tools/serve.py --iq-model "$TRUNK" --max-seq 16384 --pf-chunk 8192` and check the engine log for `pf_chunk=8192`. |
+| [#42 · Foreground CLI](https://github.com/chenwainuo/qwen4_fast/pull/42) | Compare `qwen4 serve --help` with `python3 tools/serve.py --help` using a CLI installed from this branch. |
+
+The following preview requires all three changes together.
+
+```sh
+qwen4 serve --iq-model "$TRUNK" --max-seq 16384 --pf-chunk 8192 --dry-run --json
+```
+
+Check that `model` points to your file and `pf_chunk` is `8192`. Omit the override to leave the size on `auto` until the engine starts. Please report any mismatch with a redacted command and the expected settings.
+
+**Scope of the RFC.** The design below goes beyond Phase 1. The server currently uses `--iq-model` and `--max-seq`. General `--model`, `--ctx-size`, TOML profiles, richer status and daemon reuse checks are proposals. Native worker flags have their own spelling.
+
+**中文摘要**　第一阶段已拆成三个独立 PR，分别提供启动预览、CUDA IQ 预填充分块设置和前台服务入口。上面的组合命令需要同时包含三项改动。下文保留完整设计，配置文件、图形界面和守护进程复用检查仍待讨论。
 
 ## Why now, and why upstream first?
 
@@ -46,7 +62,7 @@ The project is young enough to agree on these conventions while relatively few s
 
 ## 1. Which files do I actually need?
 
-**Today.** Consider the CUDA IQ backend with a separate PLE table. The native GGUF example assumes the loader in #36. The table distinguishes assets needed by a capability from paths chosen by the default server command.
+**Today.** The CUDA IQ backend can load a GGUF trunk directly through the loader merged in [#36](https://github.com/chenwainuo/qwen4_fast/pull/36). The table distinguishes assets needed by a capability from paths chosen by the default server command.
 
 | Asset | Used by | When needed | Proposed handling |
 |---|---|---|---|
@@ -64,7 +80,7 @@ The fork's [current builder](https://github.com/skygunner/qwen4_fast/blob/d5270f
 
 ## 2. Where ambiguity enters today
 
-**Current upstream baseline** — [scaffold.py](https://github.com/chenwainuo/qwen4_fast/blob/647a9a616fe119fe7f925e8bbd88ac7c405d5cf4/tools/scaffold.py#L836-L883) and [serve.py](https://github.com/chenwainuo/qwen4_fast/blob/647a9a616fe119fe7f925e8bbd88ac7c405d5cf4/tools/serve.py#L2817-L2845).
+**Original RFC baseline** — [scaffold.py](https://github.com/chenwainuo/qwen4_fast/blob/647a9a616fe119fe7f925e8bbd88ac7c405d5cf4/tools/scaffold.py#L836-L883) and [serve.py](https://github.com/chenwainuo/qwen4_fast/blob/647a9a616fe119fe7f925e8bbd88ac7c405d5cf4/tools/serve.py#L2817-L2845).
 
 ```mermaid
 flowchart TD
@@ -460,7 +476,9 @@ Conflicting context limits at the command line.
 
 `--dry-run` should read only configuration, directory entries, lightweight metadata and available device inventory. It must not load weight payloads, initialize CUDA, bind ports, start a worker, download files or modify client settings. If metadata requires the engine, print “pending native validation”. Keep unknown values visible.
 
-Example preview for the invocation in Section 9, assuming the listed header information is available:
+Phase 1 uses a flat JSON object with `schema_version: 1` and `phase: "plan"`. It reports `backend`, `model`, `ple`, `draft`, `max_seq`, `kv` and `pf_chunk` at the top level. Custom commands hide their arguments and model paths. Validation errors appear in `errors` with a nonzero exit status.
+
+The following text and nested JSON illustrate a possible later design with profiles and header inspection.
 
 ```text
 $ qwen4 serve --pf-chunk 8192 --dry-run
@@ -555,7 +573,7 @@ Keep old entry points and add explicit mappings only where needed. The proposed 
 | `python tools/serve.py` and installed CLI commands | Call the shared resolver internally | Preserve the current defaults for legacy-only launches. |
 | `--models-dir` | Search root for known assets | An explicitly selected file still wins. |
 | `--track iq3_xxs` or `ud_iq4_xs` | Legacy discovery and sizing hints | Preserve existing track-specific KV and placement heuristics. Identify metadata separately from hints. |
-| Fork / #36 `--iq-model` | CUDA IQ shortcut for `--model` | Preserve its backend restriction and existing validation. |
+| Server `--iq-model` from #36 | CUDA IQ shortcut for a proposed general `--model` | Preserve its backend restriction and existing validation. |
 | `--max-seq` | Same context field as proposed `--ctx-size` | Keep native spelling and support existing server invocations. |
 | Native `--ple-gguf` and `--dflash` | Same resources as proposed `--ple` and `--draft` | Keep native flags. Reusing those exact spellings at the public layer is also viable. |
 | Native `--vision-cpu` | CPU vision encoding | Preserve the native flag. A public alias can map to `--vision-device cpu`. |
@@ -612,7 +630,7 @@ If embedded resources become available, propose explicit compatible selection fi
 
 ## 14. Suggested implementation sequence and acceptance tests
 
-**Gate before P0** — agree with maintainers on scope, compatibility and ownership. The sequence below is for discussion. Each phase can be reviewed separately. A decision against TOML should not block a shared resolver or a useful preview.
+The table is the original roadmap. The agreed Phase 1 scope combines shared resolution, a minimal preview and one CUDA IQ override. The PRs at the top describe the reviewable subset. The wider regression matrix includes future work.
 
 | Phase | Smallest useful change | Review evidence |
 |---|---|---|
@@ -660,4 +678,4 @@ Here is our proposed starting position. Please disagree with individual rows, su
 
 **A useful reply can be short.** For example, “D1 yes, D3 keep `--max-seq`, D5 CLI only for now. Our Windows launcher needs paths with spaces.” Examples from Linux, Windows and macOS users, benchmark authors and people maintaining custom launch scripts would be especially useful.
 
-The immediate decision is whether we can agree on the first small change. We will wait for feedback before writing it.
+Please review the [Phase 1 changes](#phase-1-review) first. The remaining decisions can be discussed independently.
