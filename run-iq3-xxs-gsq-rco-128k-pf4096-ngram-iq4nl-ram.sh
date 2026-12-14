@@ -12,6 +12,7 @@ python="${QWEN4_PYTHON:-./.venv/bin/python}"
 exec "$python" "./tools/serve.py" \
     --host "$host" --port "$port" --models-dir "$models" --track iq3_xxs \
     --mode hybrid \
+    --thinking-budget 16384 \
     --engine-cmd "
         './qwen4_fast_iq'
         --serve-stdin

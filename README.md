@@ -272,6 +272,10 @@ If you already have a favorite desktop or web chat app, you can point it at the 
 
 ### Thinking budget (optional, off by default)
 
+**Fork recommendation for IQ3 and other low-bit models:** start with `--thinking-budget 16384` on `tools/serve.py`, before `--engine-cmd`. The root `run-*.sh` launchers set this explicitly. The server default remains `0` (no separate thinking limit, thinking can still be enabled). Repetitive reasoning can consume the entire reply on some workloads. At the budget boundary the server can close an open thinking block once and use the remaining output allowance for an answer or tool call. This limits wasted work without guaranteeing a correct answer or detecting loops.
+
+In a Swift IQ3_XXS trial, a long refactoring task had no answer yet at 8,192 total tokens and finished naturally at 14,194. A forced 2,048-token thinking limit left a separate debugging task incomplete. Treat 16,384 as a starting point. Keep the total reply limit larger when context allows. To disable this guard for one request, send `"thinking_budget": 0`.
+
 At low reasoning effort the model sometimes plans inside its thinking block until `max_tokens` runs out, and the reply ends with `finish_reason: "length"`, reasoning only, no answer and no tool call. A thinking budget stops that: after N thinking tokens the server closes the thinking block itself and lets the model answer from what it has thought so far.
 
 | Where | How |

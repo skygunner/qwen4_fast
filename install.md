@@ -82,6 +82,8 @@ models/
 
 ## 5. 启动并验收
 
+IQ3 等低比特模型建议设置 `--thinking-budget 16384`，降低反复思考耗尽总输出的风险。根目录 `run-*.sh` 已设置该值。自定义命令时放在 `tools/serve.py` 的 `--engine-cmd` 之前。服务端默认 `0` 表示不单独限制思考。启动后检查日志中的 `Thinking : budget 16,384`。详见[推荐配置](readme-fork.md)。
+
 根据我的回答设置环境变量。下列是本机默认示例。脚本自动切换到自身目录，相对路径均以克隆目录为准。可在 [readme-fork.md](readme-fork.md) 查看其他配置。
 
 ```bash

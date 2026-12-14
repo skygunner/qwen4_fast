@@ -8,7 +8,7 @@ CUDA IQ 引擎通过文件头识别主模型格式，原有 Q4IQ 命令继续有
 TRUNK=/path/to/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf
 MODELS="$HOME/.qwen4_fast/models"
 python3 tools/serve.py --models-dir "$MODELS" --iq-model "$TRUNK" \
-  --track iq3_xxs --kv int8 --max-seq 131072 --mode hybrid
+  --track iq3_xxs --kv int8 --max-seq 131072 --mode hybrid --thinking-budget 16384
 ```
 
 For this command, keep `tokenizer-compat/`, `iq3_xxs/dflash2_q4.q4iq` and `iq3_xxs/Qwen4-35B-A3B-ngram-IQ4_NL.gguf` under `$MODELS`. The trunk `qwen4_iq.q4iq` is optional. The Python flag selects CUDA IQ even on systems where automatic selection normally chooses another backend. Use an explicit track for its KV and expert-profile defaults.
@@ -34,7 +34,7 @@ MODELS="$HOME/.qwen4_fast/models"
 TRUNK="/path/to/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"
 PLE="/path/to/Qwen4-35B-A3B-ngram-BF16.gguf"
 python3 tools/serve.py --host 127.0.0.1 --port 8080 \
-  --models-dir "$MODELS" --track iq3_xxs --mode hybrid \
+  --models-dir "$MODELS" --track iq3_xxs --mode hybrid --thinking-budget 16384 \
   --engine-cmd "./qwen4_fast_iq --serve-stdin --allow-sampling
     --model '$TRUNK' --ple-gguf '$PLE'
     --ple-io direct --ple-direct-cache 524288 --ple-prefetch

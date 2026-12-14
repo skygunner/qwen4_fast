@@ -16,6 +16,7 @@ logfile="$logdir/$(basename "$0" .sh)_$(date +%Y%m%d_%H%M%S).log"
 exec "$python" "./tools/serve.py" \
     --host "$host" --port "$port" --models-dir "$models" --track iq3_xxs \
     --mode hybrid \
+    --thinking-budget 16384 \
     --engine-cmd "
         './qwen4_fast_iq'
         --serve-stdin

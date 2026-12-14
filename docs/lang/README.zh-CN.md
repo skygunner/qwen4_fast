@@ -128,6 +128,8 @@ irm https://raw.githubusercontent.com/chenwainuo/qwen4_fast/main/deploy.ps1 | ie
 
 ## 编程工具与第三方 UI
 
+IQ3 等低比特模型在部分任务中可能反复思考并耗尽输出额度。建议给 `tools/serve.py` 加上 `--thinking-budget 16384`，为正式回答留出空间。根目录 `run-*.sh` 已设置此值。服务端原始默认值为 `0`，表示不单独限制思考，仍受总输出和上下文限制。详见[本分支的配置建议](../../readme-fork.md)。
+
 **OpenCode** 为首选开箱即用体验（`qwen4 opencode` 自动初始化项目并合并 `opencode.json`）。本地守护进程原生兼容 **OpenAI `/v1/chat/completions`**、**Anthropic `/v1/messages`** 与 **OpenAI `/v1/responses`**，通过 `qwen4 connect <tool> [--write] [--check]` 无损接入：
 
 - **编程代理：** OpenCode（默认）· Claude Code（`/v1/messages`）· Codex CLI（`/v1/responses`）· Pi · Hermes · Cline
