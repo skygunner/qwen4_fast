@@ -1,0 +1,40 @@
+CUDA 12.8 / sm_86 / RTX 3080 Ti / IQ3_XXS / RAM PLE / greedy / seed 42
+KV int8, max_seq 131072, pf_chunk 4096, prefix cache slots 4, output limit 128
+build = fork 7104c60; upbuild = upstream PR 35 at 75a5fc4
+sha256 of engine and raw token lists (lists withheld for privacy)
+8978e2a5d8f6dad5d9b7d1cc952f44f4c177bf9efce6ae4f0f46a85650d0e70c  build/iq12
+0c399ad8507f9a5d0053dc7e9060d7f2af215f81d4c972b27efd27ca12e8fc0b  upbuild/iq12
+a267ed5629d298bd90e4f8539a26ecd23f4bc0a623900d882bba9efa388b3f3b  build/runtime12.ids.json
+a267ed5629d298bd90e4f8539a26ecd23f4bc0a623900d882bba9efa388b3f3b  upbuild/runtime12.ids.json
+Gray D CUDA 12.8 baseline, identical serialization
+a267ed5629d298bd90e4f8539a26ecd23f4bc0a623900d882bba9efa388b3f3b  baseline.ids.json
+build default ptxas
+stack=0 records 709/709
+case prompt_tokens nospec_count dflash2_count hybrid_count all_ids_equal
+prose 36 128 128 128 True
+code 36 128 128 128 True
+json 70 128 128 128 True
+edit 284 128 128 128 True
+20167 20167 91 91 91 True
+m20167 20167 63 63 63 True
+18376 18376 85 85 85 True
+20371 20371 102 102 102 True
+m20479 20479 70 70 70 True
+m20480 20480 68 68 68 True
+m20481 20481 75 75 75 True
+20694 20694 97 97 97 True
+upbuild default ptxas
+stack=0 records 687/687
+case prompt_tokens nospec_count dflash2_count hybrid_count all_ids_equal
+prose 36 128 128 128 True
+code 36 128 128 128 True
+json 70 128 128 128 True
+edit 284 128 128 128 True
+20167 20167 91 91 91 True
+m20167 20167 63 63 63 True
+18376 18376 85 85 85 True
+20371 20371 102 102 102 True
+m20479 20479 70 70 70 True
+m20480 20480 68 68 68 True
+m20481 20481 75 75 75 True
+20694 20694 97 97 97 True
