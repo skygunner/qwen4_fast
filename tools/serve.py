@@ -507,7 +507,10 @@ def build_default_engine_cmd(
     if iq_model_path is not None:
         # Explicit trunk override: always the CUDA IQ binary, whatever
         # auto-detection would otherwise have picked (including Blackwell).
-        track = "iq3_xxs"
+        # Preserve an explicit ud_iq4_xs/iq3_xxs track (drives KV/profile
+        # defaults below); only `auto` gets the iq3_xxs default.
+        if track == "auto":
+            track = "iq3_xxs"
     elif track == "auto":
         nvfp4_weights = models_dir / "nvfp4" / "qwen4_gpu.q4b"
         ud_iq4_weights = models_dir / "ud_iq4_xs" / "qwen4_ud_iq4xs.q4iq"

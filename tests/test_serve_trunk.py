@@ -91,6 +91,24 @@ class BuildCmdIqModelTests(unittest.TestCase):
             cmd, _ = self.build(track=track, iq_model=self.trunk)
             self.assertEqual(cmd[0], str(self.iq_bin))
 
+    def test_explicit_ud_iq4_track_preserved_on_24gb_kv_and_profile(self):
+        # Regression (review of 6a9b6ad): --iq-model must not overwrite an
+        # explicit --track ud_iq4_xs with iq3_xxs. On a mocked 24 GB GPU the
+        # preserved ud track selects int8 KV (iq3_xxs would select bf16 at
+        # >=22 GB) and the ud profile rule (auto-profile only <22 GB), so an
+        # on-disk profile must NOT be auto-added at 24 GB.
+        prof = self.repo / "profiles" / "expert_profile_q4ep.bin"
+        prof.parent.mkdir(parents=True)
+        prof.write_bytes(b"prof")
+        gpu = ("RTX 3090", 24576, 8)
+        cmd, _ = self.build(track="ud_iq4_xs", iq_model=self.trunk, gpu=gpu)
+        self.assertEqual(cmd[cmd.index("--model") + 1], str(self.trunk))
+        self.assertEqual(cmd[cmd.index("--kv") + 1], "int8")
+        self.assertNotIn("--expert-profile", cmd)
+        # Contrast: explicit iq3_xxs on the same GPU keeps bf16 KV.
+        cmd, _ = self.build(track="iq3_xxs", iq_model=self.trunk, gpu=gpu)
+        self.assertEqual(cmd[cmd.index("--kv") + 1], "bf16")
+
     def test_missing_file_rejected(self):
         with self.assertRaises(FileNotFoundError):
             self.build(iq_model=self.trunk.parent / "gone.gguf")
