@@ -1,0 +1,3 @@
+=== GSM8K-200 Summary (max_new=512, greedy) ===
+  off         : acc=195/200 (97.50%) | exact_vs_ref=200/200 | avg_tps= 442.6 | avg_accept=5.758 | wall=93.7s
+  on          : acc=195/200 (97.50%) | exact_vs_ref=200/200 | avg_tps= 532.0 | avg_accept=5.758 | wall=77.9s

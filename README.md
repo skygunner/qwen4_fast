@@ -4,6 +4,8 @@
 
 ### Qwen4-35B-A3B, compiled for your machine.
 
+[FastCache fork / 中文说明](readme-fork.md) · [Gray I INT8 KV preview / 灰度指南](docs/kv-gray-i.md)
+
 One line installs a native build for your NVIDIA GPU or Mac, tuned to balance speed with quality.
 
 [![Release](https://img.shields.io/github/v/release/chenwainuo/qwen4_fast?label=release&color=0ea5e9)](https://github.com/chenwainuo/qwen4_fast/releases/latest)

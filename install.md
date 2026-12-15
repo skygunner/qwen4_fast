@@ -2,6 +2,8 @@
 
 请帮我安装并验证 [qwen4_fast FastCache 的 dev 分支](https://github.com/skygunner/qwen4_fast/tree/dev)。以下步骤适用于 Linux、NVIDIA CUDA 和 IQ3_XXS。先了解我的环境，再实际执行安装和测试。
 
+Gray I 灰度用户可参考 [INT8 KV 驻留测试](docs/kv-gray-i.md)。仅在用户指定测试时添加引擎参数，保留日常思考预算。
+
 ## 1. 先问我
 
 请一次问清以下问题。我已经提供的信息直接复用，等我回答后再下载模型或启动服务。
