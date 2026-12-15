@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Regression: exact multimodal prefix cache (text + vision checkpoints).
 
-The engine saves, per request, a final checkpoint at
+For requests with images, the engine saves a final checkpoint at
 ``floor((N-1)/chunk)*chunk`` plus a pre-first-image checkpoint at
 ``floor(first_pad/chunk)*chunk``. A checkpoint covering an image may be
 reused only when every covered image matches exactly (same pixels, w/h,

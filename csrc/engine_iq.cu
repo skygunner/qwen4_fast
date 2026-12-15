@@ -3753,6 +3753,9 @@ struct Qwen4IQEngine {
         // PR #8/#6: checkpoint at the last boundary this loop reaches anyway, so chunk boundaries stay
         // identical with cache on/off and on resume; DFlash window is anchored to it for independence from N.
         const int ckpt_target = cache_save ? (((N - 1) / pf_chunk) * pf_chunk) : 0;
+        // Keep the earlier checkpoint for equal repeats and edits while saving the aligned end.
+        const int end_target = (cache_save && vis_recs.empty() && N % pf_chunk == 0 &&
+                                prefix_cache.slots.size() >= 2) ? N : 0;
         // One pre-first-image checkpoint (chunk boundary at/before the first image) as a
         // text-only fallback so later requests with changed images can still resume; only
         // with a spare slot and only when it is strictly earlier than the final target.
@@ -3846,7 +3849,7 @@ struct Qwen4IQEngine {
             }
             cur_pos = p + B;
             if (cache_save && cur_pos > start_pos &&
-                (cur_pos == pre_target || cur_pos == ckpt_target)) {
+                (cur_pos == pre_target || cur_pos == ckpt_target || cur_pos == end_target)) {
                 prefix_cache.save_checkpoint(
                     cur_pos, ids.data(), d_gdn_state, d_gdn_conv_state, d_ple_conv_state, d_ple_prev,
                     d_idx_tail, d_df_k_cache, d_df_v_cache, has_dflash, stream, vis_recs);
