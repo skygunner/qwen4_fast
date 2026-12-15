@@ -17,4 +17,5 @@ exec "$python" "./tools/serve.py" \
         --ple-gguf '$iq/Qwen4-35B-A3B-ngram-IQ4_NL.gguf'
         --dflash '$iq/dflash2_q4.q4iq'
         --expert-profile './profiles/expert_profile_q4ep.bin'
+        --prefix-cache-slots 4
         --max-seq 131072 --kv int8 --vram-reserve-mb 192 --pf-chunk 4096"
