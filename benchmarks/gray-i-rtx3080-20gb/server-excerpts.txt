@@ -1,0 +1,288 @@
+[A]
+ 10 [engine] Experts resident: 7775/10240 (75.9% VRAM = 8.53 GiB, Hybrid-CPU+DMA RAM = 11.28 GiB, profile=yes, AVX2+AdaptCache) loaded in 29.84s
+ 11 [engine] Wave 9 Hybrid Offload ON: 6 CPU threads (AVX2+FMA exact-INT8) + 7775-slot Adaptive VRAM Cache + 2x32 DMA Prefill Staging
+ 12 [engine] Ready! max_seq=524288 (INT8 KV, QSA-Top2048 INT8-TC) | VRAM used: 18.51 / 19.57 GiB (1.06 GiB free)
+ 37 [prefix-cache] reused=0 prefilled=25 reason=miss-text vis_matched=0
+ 38 [prefix-cache] reused=0 prefilled=30 reason=miss-text vis_matched=0
+ 43 [prefix-cache] reused=0 prefilled=8635 reason=miss-text vis_matched=0
+ 44 [prefix-cache] reused=8192 prefilled=571 reason=hit vis_matched=0
+ 46 [gen] stream prompt=8635 comp=248 prefill=3577 tok/s decode=188.8 tok/s accept=4.05x finish=stop
+ 48 [prefix-cache] reused=0 prefilled=34300 reason=miss-text vis_matched=0
+ 49 [prefix-cache] reused=32768 prefilled=1660 reason=hit vis_matched=0
+ 51 [gen] stream prompt=34300 comp=157 prefill=3684 tok/s decode=227.2 tok/s accept=3.57x finish=stop
+ 53 [prefix-cache] reused=0 prefilled=68521 reason=miss-text vis_matched=0
+ 54 [prefix-cache] reused=65536 prefilled=3113 reason=hit vis_matched=0
+ 56 [gen] stream prompt=68521 comp=246 prefill=3690 tok/s decode=260.1 tok/s accept=3.98x finish=stop
+ 58 [prefix-cache] reused=0 prefilled=136986 reason=miss-text vis_matched=0
+ 59 [prefix-cache] reused=135168 prefilled=1958 reason=hit vis_matched=0
+ 61 [gen] stream prompt=136986 comp=256 prefill=3518 tok/s decode=255.2 tok/s accept=3.74x finish=length
+ 63 [prefix-cache] reused=0 prefilled=205452 reason=miss-text vis_matched=0
+ 64 [gen] stream prompt=205452 comp=0 prefill=0 tok/s decode=0.0 tok/s accept=1.00x finish=stop
+ 66 [prefix-cache] reused=0 prefilled=8635 reason=miss-text vis_matched=0
+ 67 [prefix-cache] reused=8192 prefilled=571 reason=hit vis_matched=0
+ 69 [gen] stream prompt=8635 comp=248 prefill=3777 tok/s decode=294.8 tok/s accept=4.05x finish=stop
+ 71 [prefix-cache] reused=0 prefilled=34300 reason=miss-text vis_matched=0
+ 72 [prefix-cache] reused=32768 prefilled=1660 reason=hit vis_matched=0
+ 74 [gen] stream prompt=34300 comp=157 prefill=3835 tok/s decode=234.4 tok/s accept=3.57x finish=stop
+ 76 [prefix-cache] reused=0 prefilled=68521 reason=miss-text vis_matched=0
+ 77 [prefix-cache] reused=65536 prefilled=3113 reason=hit vis_matched=0
+ 79 [gen] stream prompt=68521 comp=246 prefill=3834 tok/s decode=278.7 tok/s accept=3.98x finish=stop
+ 81 [prefix-cache] reused=0 prefilled=136986 reason=miss-text vis_matched=0
+ 82 [prefix-cache] reused=135168 prefilled=1958 reason=hit vis_matched=0
+ 84 [gen] stream prompt=136986 comp=256 prefill=3684 tok/s decode=239.8 tok/s accept=3.74x finish=length
+ 86 [prefix-cache] reused=0 prefilled=205452 reason=miss-text vis_matched=0
+ 87 [prefix-cache] reused=204800 prefilled=792 reason=hit vis_matched=0
+ 89 [gen] stream prompt=205452 comp=256 prefill=3673 tok/s decode=238.7 tok/s accept=3.45x finish=length
+ 91 [prefix-cache] reused=0 prefilled=273917 reason=miss-text vis_matched=0
+ 92 [prefix-cache] reused=270336 prefilled=3721 reason=hit vis_matched=0
+ 94 [gen] stream prompt=273917 comp=256 prefill=3481 tok/s decode=265.5 tok/s accept=3.93x finish=length
+ 96 [prefix-cache] reused=0 prefilled=8635 reason=miss-text vis_matched=0
+ 97 [prefix-cache] reused=8192 prefilled=571 reason=hit vis_matched=0
+ 99 [gen] stream prompt=8635 comp=248 prefill=4066 tok/s decode=257.2 tok/s accept=4.05x finish=stop
+101 [prefix-cache] reused=0 prefilled=34300 reason=miss-text vis_matched=0
+102 [prefix-cache] reused=32768 prefilled=1660 reason=hit vis_matched=0
+104 [gen] stream prompt=34300 comp=157 prefill=3600 tok/s decode=228.3 tok/s accept=3.57x finish=stop
+106 [prefix-cache] reused=0 prefilled=68521 reason=miss-text vis_matched=0
+107 [prefix-cache] reused=65536 prefilled=3113 reason=hit vis_matched=0
+109 [gen] stream prompt=68521 comp=246 prefill=3688 tok/s decode=267.0 tok/s accept=3.98x finish=stop
+111 [prefix-cache] reused=0 prefilled=136986 reason=miss-text vis_matched=0
+112 [prefix-cache] reused=135168 prefilled=1958 reason=hit vis_matched=0
+114 [gen] stream prompt=136986 comp=256 prefill=3530 tok/s decode=214.1 tok/s accept=3.74x finish=length
+116 [prefix-cache] reused=0 prefilled=205452 reason=miss-text vis_matched=0
+117 [prefix-cache] reused=204800 prefilled=792 reason=hit vis_matched=0
+119 [gen] stream prompt=205452 comp=256 prefill=3324 tok/s decode=231.4 tok/s accept=3.45x finish=length
+121 [prefix-cache] reused=0 prefilled=273917 reason=miss-text vis_matched=0
+122 [prefix-cache] reused=270336 prefilled=3721 reason=hit vis_matched=0
+124 [gen] stream prompt=273917 comp=256 prefill=3201 tok/s decode=226.9 tok/s accept=3.93x finish=length
+126 [prefix-cache] reused=0 prefilled=8652 reason=miss-text vis_matched=0
+127 [prefix-cache] reused=8192 prefilled=600 reason=hit vis_matched=0
+129 [gen] stream prompt=8652 comp=256 prefill=3621 tok/s decode=239.5 tok/s accept=3.98x finish=length
+131 [prefix-cache] reused=8192 prefilled=494 reason=hit vis_matched=0
+132 [prefix-cache] reused=8192 prefilled=634 reason=hit vis_matched=0
+134 [gen] stream prompt=8686 comp=244 prefill=1991 tok/s decode=290.5 tok/s accept=5.06x finish=stop
+136 [prefix-cache] reused=8192 prefilled=528 reason=hit vis_matched=0
+137 [prefix-cache] reused=8192 prefilled=668 reason=hit vis_matched=0
+139 [gen] stream prompt=8720 comp=253 prefill=2188 tok/s decode=225.0 tok/s accept=3.89x finish=stop
+141 [prefix-cache] reused=8192 prefilled=562 reason=hit vis_matched=0
+142 [prefix-cache] reused=8192 prefilled=702 reason=hit vis_matched=0
+144 [gen] stream prompt=8754 comp=256 prefill=2024 tok/s decode=224.4 tok/s accept=3.65x finish=length
+146 [prefix-cache] reused=8192 prefilled=596 reason=hit vis_matched=0
+147 [prefix-cache] reused=8192 prefilled=736 reason=hit vis_matched=0
+149 [gen] stream prompt=8788 comp=256 prefill=2178 tok/s decode=230.7 tok/s accept=3.30x finish=length
+[B]
+ 10 [engine] --kv-resident ON: 4096 slots/layer (16384 tokens/layer, 17.0 MB/layer VRAM), host KV pools 5.31 GiB pinned, page=4352B (adapted from OrpheusFei #11 e80d1dc, INT8 only)
+ 11 [engine] Experts resident: 10240/10240 (100.0% VRAM = 11.28 GiB, UVA RAM = 0.00 GiB, profile=yes) loaded in 28.92s
+ 12 [engine] Ready! max_seq=524288 (INT8 KV, QSA-Top2048 INT8-TC) | VRAM used: 17.06 / 19.57 GiB (2.51 GiB free)
+ 16 [kv-resident] post-generate slots/layer=4096 copied_pages=20 overflow_calls=0
+ 17 [kv-resident] post-generate slots/layer=4096 copied_pages=40 overflow_calls=0
+ 39 [kv-resident] post-generate slots/layer=4096 copied_pages=90 overflow_calls=0
+ 40 [prefix-cache] reused=0 prefilled=25 reason=miss-text vis_matched=0
+ 41 [kv-resident] post-generate slots/layer=4096 copied_pages=100 overflow_calls=0
+ 42 [prefix-cache] reused=0 prefilled=30 reason=miss-text vis_matched=0
+ 47 [kv-resident] post-generate slots/layer=4096 copied_pages=21557 overflow_calls=0
+ 48 [prefix-cache] reused=0 prefilled=8635 reason=miss-text vis_matched=0
+ 49 [kv-resident] post-generate slots/layer=4096 copied_pages=22922 overflow_calls=0
+ 50 [prefix-cache] reused=8192 prefilled=571 reason=hit vis_matched=0
+ 52 [gen] stream prompt=8635 comp=248 prefill=3651 tok/s decode=304.8 tok/s accept=4.39x finish=stop
+ 54 [kv-resident] post-generate slots/layer=4096 copied_pages=58321 overflow_calls=0
+ 55 [prefix-cache] reused=0 prefilled=34300 reason=miss-text vis_matched=0
+ 56 [kv-resident] post-generate slots/layer=4096 copied_pages=65696 overflow_calls=0
+ 57 [prefix-cache] reused=32768 prefilled=1660 reason=hit vis_matched=0
+ 59 [gen] stream prompt=34300 comp=157 prefill=3669 tok/s decode=262.5 tok/s accept=4.08x finish=stop
+ 61 [kv-resident] post-generate slots/layer=4096 copied_pages=88725 overflow_calls=0
+ 62 [prefix-cache] reused=0 prefilled=68521 reason=miss-text vis_matched=0
+ 63 [kv-resident] post-generate slots/layer=4096 copied_pages=152960 overflow_calls=0
+ 64 [prefix-cache] reused=65536 prefilled=3113 reason=hit vis_matched=0
+ 66 [gen] stream prompt=68521 comp=246 prefill=3502 tok/s decode=279.6 tok/s accept=4.33x finish=stop
+ 68 [kv-resident] post-generate slots/layer=4096 copied_pages=109960 overflow_calls=0
+ 69 [prefix-cache] reused=0 prefilled=136986 reason=miss-text vis_matched=0
+ 70 [kv-resident] post-generate slots/layer=4096 copied_pages=184513 overflow_calls=0
+ 71 [prefix-cache] reused=135168 prefilled=1958 reason=hit vis_matched=0
+ 73 [gen] stream prompt=136986 comp=256 prefill=3400 tok/s decode=236.5 tok/s accept=4.18x finish=length
+ 75 [kv-resident] post-generate slots/layer=4096 copied_pages=134203 overflow_calls=0
+ 76 [prefix-cache] reused=0 prefilled=205452 reason=miss-text vis_matched=0
+ 77 [kv-resident] post-generate slots/layer=4096 copied_pages=225948 overflow_calls=0
+ 78 [prefix-cache] reused=204800 prefilled=792 reason=hit vis_matched=0
+ 80 [gen] stream prompt=205452 comp=256 prefill=3214 tok/s decode=232.4 tok/s accept=3.67x finish=length
+ 82 [kv-resident] post-generate slots/layer=4096 copied_pages=130349 overflow_calls=0
+ 83 [prefix-cache] reused=0 prefilled=273917 reason=miss-text vis_matched=0
+ 84 [kv-resident] post-generate slots/layer=4096 copied_pages=220496 overflow_calls=0
+ 85 [prefix-cache] reused=270336 prefilled=3721 reason=hit vis_matched=0
+ 87 [gen] stream prompt=273917 comp=256 prefill=3203 tok/s decode=261.0 tok/s accept=4.36x finish=length
+ 89 [kv-resident] post-generate slots/layer=4096 copied_pages=21562 overflow_calls=0
+ 90 [prefix-cache] reused=0 prefilled=8635 reason=miss-text vis_matched=0
+ 91 [kv-resident] post-generate slots/layer=4096 copied_pages=22824 overflow_calls=0
+ 92 [prefix-cache] reused=8192 prefilled=571 reason=hit vis_matched=0
+ 94 [gen] stream prompt=8635 comp=248 prefill=3837 tok/s decode=309.9 tok/s accept=4.39x finish=stop
+ 96 [kv-resident] post-generate slots/layer=4096 copied_pages=58338 overflow_calls=0
+ 97 [prefix-cache] reused=0 prefilled=34300 reason=miss-text vis_matched=0
+ 98 [kv-resident] post-generate slots/layer=4096 copied_pages=65721 overflow_calls=0
+ 99 [prefix-cache] reused=32768 prefilled=1660 reason=hit vis_matched=0
+101 [gen] stream prompt=34300 comp=157 prefill=3620 tok/s decode=267.8 tok/s accept=4.08x finish=stop
+103 [kv-resident] post-generate slots/layer=4096 copied_pages=88477 overflow_calls=0
+104 [prefix-cache] reused=0 prefilled=68521 reason=miss-text vis_matched=0
+105 [kv-resident] post-generate slots/layer=4096 copied_pages=152891 overflow_calls=0
+106 [prefix-cache] reused=65536 prefilled=3113 reason=hit vis_matched=0
+108 [gen] stream prompt=68521 comp=246 prefill=3697 tok/s decode=289.4 tok/s accept=4.33x finish=stop
+110 [kv-resident] post-generate slots/layer=4096 copied_pages=110011 overflow_calls=0
+111 [prefix-cache] reused=0 prefilled=136986 reason=miss-text vis_matched=0
+112 [kv-resident] post-generate slots/layer=4096 copied_pages=184643 overflow_calls=0
+113 [prefix-cache] reused=135168 prefilled=1958 reason=hit vis_matched=0
+115 [gen] stream prompt=136986 comp=256 prefill=3454 tok/s decode=260.4 tok/s accept=4.18x finish=length
+117 [kv-resident] post-generate slots/layer=4096 copied_pages=134068 overflow_calls=0
+118 [prefix-cache] reused=0 prefilled=205452 reason=miss-text vis_matched=0
+119 [kv-resident] post-generate slots/layer=4096 copied_pages=225475 overflow_calls=0
+120 [prefix-cache] reused=204800 prefilled=792 reason=hit vis_matched=0
+122 [gen] stream prompt=205452 comp=256 prefill=3424 tok/s decode=237.4 tok/s accept=3.67x finish=length
+124 [kv-resident] post-generate slots/layer=4096 copied_pages=130278 overflow_calls=0
+125 [prefix-cache] reused=0 prefilled=273917 reason=miss-text vis_matched=0
+126 [kv-resident] post-generate slots/layer=4096 copied_pages=220536 overflow_calls=0
+127 [prefix-cache] reused=270336 prefilled=3721 reason=hit vis_matched=0
+129 [gen] stream prompt=273917 comp=256 prefill=3373 tok/s decode=237.0 tok/s accept=4.36x finish=length
+131 [kv-resident] post-generate slots/layer=4096 copied_pages=20653 overflow_calls=0
+132 [prefix-cache] reused=0 prefilled=8652 reason=miss-text vis_matched=0
+133 [kv-resident] post-generate slots/layer=4096 copied_pages=23294 overflow_calls=0
+134 [prefix-cache] reused=8192 prefilled=600 reason=hit vis_matched=0
+136 [gen] stream prompt=8652 comp=256 prefill=3571 tok/s decode=299.2 tok/s accept=4.53x finish=length
+138 [kv-resident] post-generate slots/layer=4096 copied_pages=23770 overflow_calls=0
+139 [prefix-cache] reused=8192 prefilled=494 reason=hit vis_matched=0
+140 [kv-resident] post-generate slots/layer=4096 copied_pages=23967 overflow_calls=0
+141 [prefix-cache] reused=8192 prefilled=634 reason=hit vis_matched=0
+143 [gen] stream prompt=8686 comp=244 prefill=2242 tok/s decode=326.6 tok/s accept=5.15x finish=stop
+145 [kv-resident] post-generate slots/layer=4096 copied_pages=24019 overflow_calls=0
+146 [prefix-cache] reused=8192 prefilled=528 reason=hit vis_matched=0
+147 [kv-resident] post-generate slots/layer=4096 copied_pages=24172 overflow_calls=0
+148 [prefix-cache] reused=8192 prefilled=668 reason=hit vis_matched=0
+150 [gen] stream prompt=8720 comp=253 prefill=2211 tok/s decode=287.6 tok/s accept=4.25x finish=stop
+152 [kv-resident] post-generate slots/layer=4096 copied_pages=24275 overflow_calls=0
+153 [prefix-cache] reused=8192 prefilled=562 reason=hit vis_matched=0
+154 [kv-resident] post-generate slots/layer=4096 copied_pages=24397 overflow_calls=0
+155 [prefix-cache] reused=8192 prefilled=702 reason=hit vis_matched=0
+157 [gen] stream prompt=8754 comp=256 prefill=2283 tok/s decode=268.5 tok/s accept=4.00x finish=length
+159 [kv-resident] post-generate slots/layer=4096 copied_pages=24471 overflow_calls=0
+160 [prefix-cache] reused=8192 prefilled=596 reason=hit vis_matched=0
+161 [kv-resident] post-generate slots/layer=4096 copied_pages=24610 overflow_calls=0
+162 [prefix-cache] reused=8192 prefilled=736 reason=hit vis_matched=0
+164 [gen] stream prompt=8788 comp=256 prefill=2369 tok/s decode=242.8 tok/s accept=3.61x finish=length
+[C]
+ 10 [engine] --kv-resident ON: 16384 slots/layer (65536 tokens/layer, 68.0 MB/layer VRAM), host KV pools 5.31 GiB pinned, page=4352B (adapted from OrpheusFei #11 e80d1dc, INT8 only)
+ 11 [engine] Experts resident: 10240/10240 (100.0% VRAM = 11.28 GiB, UVA RAM = 0.00 GiB, profile=yes) loaded in 27.31s
+ 12 [engine] Ready! max_seq=524288 (INT8 KV, QSA-Top2048 INT8-TC) | VRAM used: 17.10 / 19.57 GiB (2.47 GiB free)
+ 16 [kv-resident] post-generate slots/layer=16384 copied_pages=20 overflow_calls=0
+ 17 [kv-resident] post-generate slots/layer=16384 copied_pages=40 overflow_calls=0
+ 39 [kv-resident] post-generate slots/layer=16384 copied_pages=90 overflow_calls=0
+ 40 [prefix-cache] reused=0 prefilled=25 reason=miss-text vis_matched=0
+ 41 [kv-resident] post-generate slots/layer=16384 copied_pages=100 overflow_calls=0
+ 42 [prefix-cache] reused=0 prefilled=30 reason=miss-text vis_matched=0
+ 47 [kv-resident] post-generate slots/layer=16384 copied_pages=21032 overflow_calls=0
+ 48 [prefix-cache] reused=0 prefilled=8635 reason=miss-text vis_matched=0
+ 49 [kv-resident] post-generate slots/layer=16384 copied_pages=21892 overflow_calls=0
+ 50 [prefix-cache] reused=8192 prefilled=571 reason=hit vis_matched=0
+ 52 [gen] stream prompt=8635 comp=248 prefill=3874 tok/s decode=314.4 tok/s accept=4.39x finish=stop
+ 54 [kv-resident] post-generate slots/layer=16384 copied_pages=52687 overflow_calls=0
+ 55 [prefix-cache] reused=0 prefilled=34300 reason=miss-text vis_matched=0
+ 56 [kv-resident] post-generate slots/layer=16384 copied_pages=55544 overflow_calls=0
+ 57 [prefix-cache] reused=32768 prefilled=1660 reason=hit vis_matched=0
+ 59 [gen] stream prompt=34300 comp=157 prefill=3869 tok/s decode=286.8 tok/s accept=4.08x finish=stop
+ 61 [kv-resident] post-generate slots/layer=16384 copied_pages=68883 overflow_calls=0
+ 62 [prefix-cache] reused=0 prefilled=68521 reason=miss-text vis_matched=0
+ 63 [kv-resident] post-generate slots/layer=16384 copied_pages=85343 overflow_calls=0
+ 64 [prefix-cache] reused=65536 prefilled=3113 reason=hit vis_matched=0
+ 66 [gen] stream prompt=68521 comp=246 prefill=3788 tok/s decode=301.5 tok/s accept=4.33x finish=stop
+ 68 [kv-resident] post-generate slots/layer=16384 copied_pages=83034 overflow_calls=0
+ 69 [prefix-cache] reused=0 prefilled=136986 reason=miss-text vis_matched=0
+ 70 [kv-resident] post-generate slots/layer=16384 copied_pages=109129 overflow_calls=0
+ 71 [prefix-cache] reused=135168 prefilled=1958 reason=hit vis_matched=0
+ 73 [gen] stream prompt=136986 comp=256 prefill=3572 tok/s decode=278.8 tok/s accept=4.18x finish=length
+ 76 [kv-resident] post-generate slots/layer=16384 copied_pages=0 overflow_calls=0
+ 77 [prefix-cache] reused=0 prefilled=205452 reason=miss-text vis_matched=0
+ 78 [gen] stream prompt=205452 comp=0 prefill=0 tok/s decode=0.0 tok/s accept=1.00x finish=stop
+ 79 [kv-resident] post-generate slots/layer=16384 copied_pages=20569 overflow_calls=0
+ 80 [prefix-cache] reused=0 prefilled=8652 reason=miss-text vis_matched=0
+ 81 [kv-resident] post-generate slots/layer=16384 copied_pages=22017 overflow_calls=0
+ 82 [prefix-cache] reused=8192 prefilled=600 reason=hit vis_matched=0
+ 84 [gen] stream prompt=8652 comp=256 prefill=4072 tok/s decode=330.5 tok/s accept=4.53x finish=length
+ 86 [kv-resident] post-generate slots/layer=16384 copied_pages=22108 overflow_calls=0
+ 87 [prefix-cache] reused=8192 prefilled=494 reason=hit vis_matched=0
+ 88 [kv-resident] post-generate slots/layer=16384 copied_pages=22194 overflow_calls=0
+ 89 [prefix-cache] reused=8192 prefilled=634 reason=hit vis_matched=0
+ 91 [gen] stream prompt=8686 comp=244 prefill=2434 tok/s decode=361.4 tok/s accept=5.15x finish=stop
+ 93 [kv-resident] post-generate slots/layer=16384 copied_pages=22218 overflow_calls=0
+ 94 [prefix-cache] reused=8192 prefilled=528 reason=hit vis_matched=0
+ 95 [kv-resident] post-generate slots/layer=16384 copied_pages=22332 overflow_calls=0
+ 96 [prefix-cache] reused=8192 prefilled=668 reason=hit vis_matched=0
+ 98 [gen] stream prompt=8720 comp=253 prefill=2608 tok/s decode=331.6 tok/s accept=4.25x finish=stop
+100 [kv-resident] post-generate slots/layer=16384 copied_pages=22346 overflow_calls=0
+101 [prefix-cache] reused=8192 prefilled=562 reason=hit vis_matched=0
+102 [kv-resident] post-generate slots/layer=16384 copied_pages=22441 overflow_calls=0
+103 [prefix-cache] reused=8192 prefilled=702 reason=hit vis_matched=0
+105 [gen] stream prompt=8754 comp=256 prefill=2586 tok/s decode=310.4 tok/s accept=4.00x finish=length
+107 [kv-resident] post-generate slots/layer=16384 copied_pages=22449 overflow_calls=0
+108 [prefix-cache] reused=8192 prefilled=596 reason=hit vis_matched=0
+109 [kv-resident] post-generate slots/layer=16384 copied_pages=22533 overflow_calls=0
+110 [prefix-cache] reused=8192 prefilled=736 reason=hit vis_matched=0
+112 [gen] stream prompt=8788 comp=256 prefill=2789 tok/s decode=281.4 tok/s accept=3.61x finish=length
+114 [kv-resident] post-generate slots/layer=16384 copied_pages=91220 overflow_calls=0
+115 [prefix-cache] reused=0 prefilled=205452 reason=miss-text vis_matched=0
+116 [kv-resident] post-generate slots/layer=16384 copied_pages=129688 overflow_calls=0
+117 [prefix-cache] reused=204800 prefilled=792 reason=hit vis_matched=0
+122 [kv-resident] post-generate slots/layer=16384 copied_pages=100114 overflow_calls=0
+123 [prefix-cache] reused=0 prefilled=205453 reason=miss-text vis_matched=0
+124 [kv-resident] post-generate slots/layer=16384 copied_pages=127117 overflow_calls=0
+125 [prefix-cache] reused=204800 prefilled=781 reason=hit vis_matched=0
+127 [gen] stream prompt=205453 comp=240 prefill=3705 tok/s decode=265.2 tok/s accept=4.05x finish=stop
+129 [kv-resident] post-generate slots/layer=16384 copied_pages=101904 overflow_calls=0
+130 [prefix-cache] reused=0 prefilled=273917 reason=miss-text vis_matched=0
+131 [kv-resident] post-generate slots/layer=16384 copied_pages=132527 overflow_calls=0
+132 [prefix-cache] reused=270336 prefilled=3721 reason=hit vis_matched=0
+134 [gen] stream prompt=273917 comp=256 prefill=3562 tok/s decode=264.8 tok/s accept=4.26x finish=length
+136 [kv-resident] post-generate slots/layer=16384 copied_pages=100297 overflow_calls=0
+137 [prefix-cache] reused=0 prefilled=205453 reason=miss-text vis_matched=0
+138 [kv-resident] post-generate slots/layer=16384 copied_pages=127568 overflow_calls=0
+139 [prefix-cache] reused=204800 prefilled=781 reason=hit vis_matched=0
+141 [gen] stream prompt=205453 comp=240 prefill=3510 tok/s decode=255.1 tok/s accept=4.05x finish=stop
+143 [kv-resident] post-generate slots/layer=16384 copied_pages=101988 overflow_calls=0
+144 [prefix-cache] reused=0 prefilled=273917 reason=miss-text vis_matched=0
+145 [kv-resident] post-generate slots/layer=16384 copied_pages=132561 overflow_calls=0
+146 [prefix-cache] reused=270336 prefilled=3721 reason=hit vis_matched=0
+148 [gen] stream prompt=273917 comp=256 prefill=3458 tok/s decode=276.5 tok/s accept=4.26x finish=length
+150 [kv-resident] post-generate slots/layer=16384 copied_pages=91278 overflow_calls=0
+151 [prefix-cache] reused=0 prefilled=205452 reason=miss-text vis_matched=0
+152 [kv-resident] post-generate slots/layer=16384 copied_pages=130160 overflow_calls=0
+153 [prefix-cache] reused=204800 prefilled=792 reason=hit vis_matched=0
+155 [gen] stream prompt=205452 comp=256 prefill=3601 tok/s decode=254.3 tok/s accept=3.67x finish=length
+157 [kv-resident] post-generate slots/layer=16384 copied_pages=105759 overflow_calls=0
+158 [prefix-cache] reused=0 prefilled=273917 reason=miss-text vis_matched=0
+159 [kv-resident] post-generate slots/layer=16384 copied_pages=136383 overflow_calls=0
+160 [prefix-cache] reused=270336 prefilled=3721 reason=hit vis_matched=0
+162 [gen] stream prompt=273917 comp=256 prefill=3560 tok/s decode=273.3 tok/s accept=4.36x finish=length
+164 [kv-resident] post-generate slots/layer=16384 copied_pages=91414 overflow_calls=0
+165 [prefix-cache] reused=0 prefilled=205452 reason=miss-text vis_matched=0
+166 [kv-resident] post-generate slots/layer=16384 copied_pages=130100 overflow_calls=0
+167 [prefix-cache] reused=204800 prefilled=792 reason=hit vis_matched=0
+169 [gen] stream prompt=205452 comp=256 prefill=3653 tok/s decode=254.3 tok/s accept=3.67x finish=length
+171 [kv-resident] post-generate slots/layer=16384 copied_pages=105758 overflow_calls=0
+172 [prefix-cache] reused=0 prefilled=273917 reason=miss-text vis_matched=0
+173 [kv-resident] post-generate slots/layer=16384 copied_pages=136049 overflow_calls=0
+174 [prefix-cache] reused=270336 prefilled=3721 reason=hit vis_matched=0
+176 [gen] stream prompt=273917 comp=256 prefill=3495 tok/s decode=279.5 tok/s accept=4.36x finish=length
+178 [kv-resident] post-generate slots/layer=16384 copied_pages=21032 overflow_calls=0
+179 [prefix-cache] reused=0 prefilled=8635 reason=miss-text vis_matched=0
+180 [kv-resident] post-generate slots/layer=16384 copied_pages=21892 overflow_calls=0
+181 [prefix-cache] reused=8192 prefilled=571 reason=hit vis_matched=0
+183 [gen] stream prompt=8635 comp=248 prefill=4016 tok/s decode=322.0 tok/s accept=4.39x finish=stop
+185 [kv-resident] post-generate slots/layer=16384 copied_pages=52687 overflow_calls=0
+186 [prefix-cache] reused=0 prefilled=34300 reason=miss-text vis_matched=0
+187 [kv-resident] post-generate slots/layer=16384 copied_pages=55544 overflow_calls=0
+188 [prefix-cache] reused=32768 prefilled=1660 reason=hit vis_matched=0
+190 [gen] stream prompt=34300 comp=157 prefill=3992 tok/s decode=292.7 tok/s accept=4.08x finish=stop
+192 [kv-resident] post-generate slots/layer=16384 copied_pages=68883 overflow_calls=0
+193 [prefix-cache] reused=0 prefilled=68521 reason=miss-text vis_matched=0
+194 [kv-resident] post-generate slots/layer=16384 copied_pages=85205 overflow_calls=0
+195 [prefix-cache] reused=65536 prefilled=3113 reason=hit vis_matched=0
+197 [gen] stream prompt=68521 comp=246 prefill=3889 tok/s decode=313.0 tok/s accept=4.33x finish=stop
+199 [kv-resident] post-generate slots/layer=16384 copied_pages=82895 overflow_calls=0
+200 [prefix-cache] reused=0 prefilled=136986 reason=miss-text vis_matched=0
+201 [kv-resident] post-generate slots/layer=16384 copied_pages=108554 overflow_calls=0
+202 [prefix-cache] reused=135168 prefilled=1958 reason=hit vis_matched=0
+204 [gen] stream prompt=136986 comp=256 prefill=4040 tok/s decode=308.5 tok/s accept=4.18x finish=length
