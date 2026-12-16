@@ -108,5 +108,8 @@ Off-localhost requests require the persistent Bearer token displayed when launch
 
 ### Updating to the latest release
 ```bash
-qwen4 update   # pulls latest repo scripts and refreshes prebuilt release binaries without re-downloading weights
+qwen4 update --check
+qwen4 update
 ```
+
+This fork checks the latest stable release of `skygunner/qwen4_fast`. The updater requires a matching platform archive and its SHA-256 entry. It updates binaries only. If no stable build is available, choose a compatible build from [fork releases](https://github.com/skygunner/qwen4_fast/releases) and use the scripts from the same tag. See the [Gray I / J guide](kv-gray-i.md). An explicit `QWEN4_RELEASE_API_URL` selects a custom release feed.

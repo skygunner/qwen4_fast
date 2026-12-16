@@ -46,7 +46,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 
 MODEL_ID = "qwen4-35b-a3b"
-RELEASE_REPO = "chenwainuo/qwen4_fast"
+RELEASE_REPO = "skygunner/qwen4_fast"
 STATE_DIR = Path.home() / ".qwen4_fast"
 STATE_FILE = STATE_DIR / "state.json"
 SERVER_FILE = STATE_DIR / "server.json"
@@ -1938,18 +1938,29 @@ def cmd_update(repo_root: Path, argv: List[str]) -> None:
 
     asset_name = _platform_release_asset_name()
     api_url = os.environ.get("QWEN4_RELEASE_API_URL") or f"https://api.github.com/repos/{RELEASE_REPO}/releases/latest"
+    manual_url = f"https://github.com/{RELEASE_REPO}/releases"
+
+    def refuse(reason: str) -> None:
+        print(f"ERROR: {reason}\n  Manual releases: {manual_url}", file=sys.stderr)
+        sys.exit(1)
 
     try:
-        req = urllib.request.Request(api_url, headers=_github_headers())
+        headers = _github_headers()
+        if not api_url.startswith("https://api.github.com/"):
+            headers.pop("Authorization", None)
+        req = urllib.request.Request(api_url, headers=headers)
         with urllib.request.urlopen(req, timeout=15) as resp:
             rel = json.loads(resp.read().decode("utf-8"))
     except Exception as e:
-        print(f"ERROR: Could not query GitHub Releases ({api_url}): {e}", file=sys.stderr)
-        sys.exit(1)
+        if isinstance(e, urllib.error.HTTPError) and e.code == 404:
+            refuse("No stable release found. Choose a compatible prerelease manually.")
+        refuse(f"Could not query GitHub Releases: {e}")
+    if not isinstance(rel, dict) or rel.get("draft") or rel.get("prerelease") or not rel.get("tag_name"):
+        refuse("Automatic updates require a tagged stable release.")
 
     latest_tag = str(rel.get("tag_name") or "").strip()
     published_at = str(rel.get("published_at") or "")[:10]
-    html_url = str(rel.get("html_url") or f"https://github.com/{RELEASE_REPO}/releases")
+    html_url = str(rel.get("html_url") or manual_url)
     assets = rel.get("assets") or []
 
     st = _load_json(STATE_FILE)
@@ -1975,6 +1986,11 @@ def cmd_update(repo_root: Path, argv: List[str]) -> None:
     else:
         print(f"  Platform asset  : unsupported prebuilt arch ({platform.system()} {platform.machine()})", flush=True)
 
+    if not asset_name or not target_asset or not target_asset.get("browser_download_url"):
+        refuse(f"No compatible binary archive for {platform.system()} {platform.machine()} in {latest_tag}.")
+    if not sums_asset or not sums_asset.get("browser_download_url"):
+        refuse(f"No SHA256SUMS.txt for {latest_tag}.")
+
     if args.check:
         if up_to_date:
             print(f"  Status          : ✓ Up to date ({latest_tag}).", flush=True)
@@ -1985,14 +2001,6 @@ def cmd_update(repo_root: Path, argv: List[str]) -> None:
     if up_to_date and not args.force:
         print(f"  ✓ Already up to date ({latest_tag}). Pass --force to reinstall.", flush=True)
         return
-
-    if not asset_name:
-        print("ERROR: No prebuilt binary archive for this OS/architecture. Build from source: bash deploy.sh --build-from-source", file=sys.stderr)
-        sys.exit(1)
-    if not target_asset or not target_asset.get("browser_download_url"):
-        avail = ", ".join(str(a.get("name")) for a in assets if isinstance(a, dict)) or "none"
-        print(f"ERROR: Asset {asset_name} not found in release {latest_tag} (available: {avail}).", file=sys.stderr)
-        sys.exit(1)
 
     dl_url = str(target_asset["browser_download_url"])
     # Stage inside repo_root so final os.replace() stays atomic on the same filesystem
@@ -2009,31 +2017,27 @@ def cmd_update(repo_root: Path, argv: List[str]) -> None:
             sys.exit(1)
 
         actual_sha = _sha256_file(archive_path)
-        if sums_asset and sums_asset.get("browser_download_url"):
-            try:
-                sreq = urllib.request.Request(str(sums_asset["browser_download_url"]), headers={"User-Agent": "qwen4_fast-updater"})
-                with urllib.request.urlopen(sreq, timeout=30) as sresp:
-                    sums_txt = sresp.read().decode("utf-8", errors="replace")
-                sums_map = _parse_sha256sums(sums_txt)
-                expected_sha = sums_map.get(asset_name)
-                if expected_sha:
-                    if actual_sha != expected_sha:
-                        print(
-                            f"ERROR: SHA-256 mismatch for {asset_name}!\n"
-                            f"  Expected: {expected_sha}\n"
-                            f"  Got     : {actual_sha}\n"
-                            f"  Aborting update without modifying existing binaries.",
-                            file=sys.stderr,
-                        )
-                        sys.exit(1)
-                    print(f"  ✓ SHA-256 verified ({actual_sha[:16]}...)", flush=True)
-                else:
-                    print(f"  Note: {asset_name} not listed in SHA256SUMS.txt (sha256={actual_sha[:16]}...).", flush=True)
-            except Exception as e:
-                print(f"ERROR: Failed to fetch/verify SHA256SUMS.txt: {e}", file=sys.stderr)
+        try:
+            sreq = urllib.request.Request(str(sums_asset["browser_download_url"]), headers={"User-Agent": "qwen4_fast-updater"})
+            with urllib.request.urlopen(sreq, timeout=30) as sresp:
+                sums_txt = sresp.read().decode("utf-8", errors="replace")
+            sums_map = _parse_sha256sums(sums_txt)
+            expected_sha = sums_map.get(asset_name)
+            if not expected_sha:
+                refuse(f"{asset_name} is missing from SHA256SUMS.txt.")
+            if actual_sha != expected_sha:
+                print(
+                    f"ERROR: SHA-256 mismatch for {asset_name}!\n"
+                    f"  Expected: {expected_sha}\n"
+                    f"  Got     : {actual_sha}\n"
+                    f"  Aborting update without modifying existing binaries.",
+                    file=sys.stderr,
+                )
                 sys.exit(1)
-        else:
-            print(f"  Note: SHA256SUMS.txt not attached to {latest_tag} (archive sha256={actual_sha[:16]}...).", flush=True)
+            print(f"  ✓ SHA-256 verified ({actual_sha[:16]}...)", flush=True)
+        except Exception as e:
+            print(f"ERROR: Failed to fetch/verify SHA256SUMS.txt: {e}", file=sys.stderr)
+            sys.exit(1)
 
         extract_dir = tmp_dir / "extracted"
         extract_dir.mkdir(parents=True, exist_ok=True)
