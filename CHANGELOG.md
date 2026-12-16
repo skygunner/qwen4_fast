@@ -1,5 +1,13 @@
 # FastCache 更新记录 / Changelog
 
+## 未发布 · CUDA IQ 与服务端修复
+
+- 长前缀命中后追加 9–64 个 token 时，符合条件的 INT8 KV Streaming 请求按需读取稀疏页，减少首批等待。要求至少复用 32768 个 token、每层驻留至少 16384 个 token。启动日志会显示预计净显存节省量，池过大时告警。[测试数据与适用范围](benchmarks/iq-post-gray-j/README.md)
+- 使用当前源码构建 IQ 引擎。自动启动 CUDA IQ 时可直接向 `tools/serve.py` 传 `--kv int8 --kv-resident 16384`。自定义引擎仍将这两个参数写在 `--engine-cmd` 引号内。旧的 `--kv-stream` 和 `--kv-stream-slots` 会明确报错。Streaming 默认关闭。
+- `qwen4 update` 默认只检查本 fork 的稳定版，要求平台匹配和 SHA-256 校验。灰度版从 [Releases](https://github.com/skygunner/qwen4_fast/releases) 手动安装。
+- Chat Completions 的同步和流式请求在可见正文命中停止串时结束，保留此前的工具调用，丢弃后续调用。CPU 与 CUDA 视觉编码修正了放大网格时的顶部和左侧位置插值。
+- 启动脚本继续使用 4 个前缀槽和 16384 思考预算。非整块思考续算仍在实验中。K8V4 尚未启用。
+
 ## Gray J · 2026-12-16 · 预发布
 
 **已有 Gray I 的用户请更新启动脚本和服务代码。** 本版继续使用 Gray I 的 CUDA IQ 引擎，两个预编译包中的可执行文件分别与上版逐字节相同。保留已有模型、兼容的引擎和个人配置，使用本标签的源码启动。只替换二进制不会更新脚本和停止命令。

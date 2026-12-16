@@ -1,0 +1,84 @@
+GPU gates on sm_86 CUDA 12.8. Greedy 128 IDs. Case, count, all three modes equal, equal to stored reference.
+prose 128 True True
+code 128 True True
+json 128 True True
+edit 128 True True
+4095 128 True True
+4096 128 True True
+4097 128 True True
+20479 128 True True
+20480 128 True True
+20481 128 True True
+40960 128 True True
+reused and prefilled [('0', '261454'), ('258048', '3406'), ('258048', '3406')]
+passkey in response [True, True, True]
+261454 128 True True
+Chat handler with live IQ engine. SSE, stop supplied, finish, consumed IDs, output hash, active requests.
+live False False length 128 ed26731fe8d39dac 0
+live False True stop 13 a386b3c9b4b4786d 0
+live False False length 128 ed26731fe8d39dac 0
+live True True stop 13 a386b3c9b4b4786d 0
+live True False length 128 ed26731fe8d39dac 0
+Budget replay. Repeat, generated IDs, full hash, first/longest gap/total seconds, phase 2 hash.
+budget 0 256 87353137926c29b7 12.7561 0.8044 14.7614 9bfbb0462ef44f8b
+budget 1 256 87353137926c29b7 0.7727 0.8023 2.5547 9bfbb0462ef44f8b
+[prefix-cache] reused=0 prefilled=65364 reason=miss-text vis_matched=0
+[prefix-cache] reused=61440 prefilled=4064 reason=hit vis_matched=0
+[gen] thinking-budget think_budget_hit=1 budget=16384 room=256 phase1=128 close=12 phase2=116 phase2_prefill=5147 tok/s
+[prefix-cache] reused=61440 prefilled=3924 reason=hit vis_matched=0
+[prefix-cache] reused=61440 prefilled=4064 reason=hit vis_matched=0
+[gen] thinking-budget think_budget_hit=1 budget=16384 room=256 phase1=128 close=12 phase2=116 phase2_prefill=5159 tok/s
+KV warning probe
+pool 0
+[engine] Experts resident: 6160/10240 (60.2% VRAM = 6.75 GiB, Hybrid-CPU+DMA RAM = 11.28 GiB, profile=yes, AVX2+AdaptCache) loaded in 9.07s
+warm 0 cc6b3895fd892c19
+pool 65536
+[engine] Estimated KV VRAM savings vs native INT8 incl. staging and metadata: +539.62 MiB
+[engine] Experts resident: 6637/10240 (64.8% VRAM = 7.27 GiB, Hybrid-CPU+DMA RAM = 11.28 GiB, profile=yes, AVX2+AdaptCache) loaded in 9.00s
+warm 65536 cc6b3895fd892c19
+pool 117248
+[engine] Estimated KV VRAM savings vs native INT8 incl. staging and metadata: +0.60 MiB
+[engine] Experts resident: 6157/10240 (60.1% VRAM = 6.74 GiB, Hybrid-CPU+DMA RAM = 11.28 GiB, profile=yes, AVX2+AdaptCache) loaded in 8.26s
+warm 117248 cc6b3895fd892c19
+pool 131072
+[engine] Estimated KV VRAM savings vs native INT8 incl. staging and metadata: -143.50 MiB
+[engine] WARNING: no VRAM saved. Reduce --kv-resident or set it to 0 to disable streaming.
+[engine] Experts resident: 6029/10240 (58.9% VRAM = 6.60 GiB, Hybrid-CPU+DMA RAM = 11.28 GiB, profile=yes, AVX2+AdaptCache) loaded in 8.02s
+warm 131072 cc6b3895fd892c19
+pool 16384
+[engine] Estimated KV VRAM savings vs native INT8 incl. staging and metadata: +1051.97 MiB
+[engine] Experts resident: 7082/10240 (69.2% VRAM = 7.76 GiB, Hybrid-CPU+DMA RAM = 11.28 GiB, profile=yes, AVX2+AdaptCache) loaded in 6.57s
+warm 16384 cc6b3895fd892c19
+Vision grid
+resize_pos selftest: PASS (0 fails)
+cpu
+gray: mean=-0.0011 std=0.0584 min=-0.905 max=0.772
+gpu
+gray: mean=-0.0011 std=0.0585 min=-0.880 max=0.771
+values unequal max_abs_diff cosine 786432 747703 0.039794921875 0.9997834341623115
+Stack usage. Build, entries, nonzero STACK, all names and STACK sizes equal to control.
+iq86 711 0 True
+iq89 711 0 True
+iq120cu12 711 19 True
+iq120cu13 711 5 True
+Prefix cache, candidate --kv-resident 16384
+PASS cache-off parity reference (4 streams)
+PASS cache-on parity + exact counts [(0, 9000), (8192, 808), (8192, 872), (8192, 808), (0, 9000)]
+PASS exact-multiple parity + counts [(0, 8192), (4096, 4096), (8192, 140), (4096, 4096), (0, 4096), (0, 4096), (4096, 140)]
+Hybrid 32777 and 32832 token prompts, prime/repeat/tail edit/early edit, pool off vs 16384
+PASS: exact INT8 KV parity for 10 requests and exact prefix-cache counts
+[prefix-cache] reused=0 prefilled=4160 reason=miss-text vis_matched=0
+[prefix-cache] reused=4096 prefilled=28681 reason=hit vis_matched=0
+[prefix-cache] reused=32768 prefilled=9 reason=hit vis_matched=0
+[prefix-cache] reused=32768 prefilled=9 reason=hit vis_matched=0
+[prefix-cache] reused=0 prefilled=32777 reason=miss-text vis_matched=0
+[prefix-cache] reused=0 prefilled=4160 reason=miss-text vis_matched=0
+[prefix-cache] reused=4096 prefilled=28736 reason=hit vis_matched=0
+[prefix-cache] reused=32768 prefilled=64 reason=hit vis_matched=0
+[prefix-cache] reused=32768 prefilled=64 reason=hit vis_matched=0
+[prefix-cache] reused=0 prefilled=32832 reason=miss-text vis_matched=0
+Synthetic ramp regression, wide frame and GPU tests run separately from Python unit tests.
+Ran 165 tests in 3.793s
+OK
+Ran 34 tests in 15.669s
+OK (skipped=1)
