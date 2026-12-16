@@ -468,7 +468,7 @@ def build_default_engine_cmd(
     kv_mode: Optional[str],
     expert_profile: Optional[str],
     iq_model: Optional[Any] = None,
-    kv_resident: int = 0,
+    kv_resident: Optional[int] = None,
 ) -> Tuple[List[str], str]:
     """Auto-detect binary, weights, KV precision, and 12 GB / 16 GB expert profile."""
     iq_model_path: Optional[Path] = validate_iq_model(iq_model, track) if iq_model is not None else None
@@ -585,7 +585,7 @@ def build_default_engine_cmd(
         "--kv", kv,
         "--serve-stdin",
     ]
-    if kv_resident:
+    if kv_resident is not None:
         cmd.extend(["--kv-resident", str(kv_resident)])
     prof = expert_profile
     if not prof and 0 < vram_mb < (22000 if is_ud_iq4 else 15000):
@@ -602,7 +602,7 @@ def build_default_engine_cmd(
     desc = f"{'ud_iq4_xs' if is_ud_iq4 else 'iq3_xxs'} (kv={kv}, max_seq={seq}, gpu={gpu_name or 'CUDA'})"
     if iq_model_path is not None:
         desc = f"iq ({iq_model_path.name}, kv={kv}, max_seq={seq}, gpu={gpu_name or 'CUDA'})"
-    if kv_resident:
+    if kv_resident is not None:
         desc += f", kv_resident={kv_resident}"
     return cmd, desc
 
@@ -3728,7 +3728,7 @@ def main() -> None:
     ap.add_argument("--engine-cmd", default=None, help="Advanced: override exact engine command (must support --serve-stdin protocol)")
     ap.add_argument("--kv-stream", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--kv-stream-slots", type=int, default=None, help=argparse.SUPPRESS)
-    ap.add_argument("--kv-resident", type=int, metavar="N", help="Resident KV tokens per QSA layer (auto CUDA IQ launch only; requires --kv int8)")
+    ap.add_argument("--kv-resident", type=int, metavar="N", help="Resident KV tokens per QSA layer (auto CUDA IQ only; nonzero requires INT8 KV; 0 disables; default 65536 for INT8 windows >=65536, otherwise 0)")
     args = ap.parse_args()
     if args.kv_stream or args.kv_stream_slots is not None:
         ap.error("--kv-stream/--kv-stream-slots are no longer supported; use --kv-resident N (with --kv int8 on the CUDA IQ backend) instead")
@@ -3815,7 +3815,7 @@ def main() -> None:
                 kv_mode=args.kv,
                 expert_profile=args.expert_profile,
                 iq_model=args.iq_model,
-                kv_resident=args.kv_resident or 0,
+                kv_resident=args.kv_resident,
             )
         except ValueError as e:
             ap.error(str(e))

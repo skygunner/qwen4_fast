@@ -23,7 +23,6 @@ class KvResidentTests(unittest.TestCase):
     def build(self, **kw):
         kw.setdefault("track", "iq3_xxs")
         kw.setdefault("kv_mode", "int8")
-        kw.setdefault("kv_resident", 0)
         with patch.object(serve, "detect_nvidia_gpu", return_value=("RTX 3090", 24576, 8)):
             return serve.build_default_engine_cmd(repo_root=self.repo, models_dir=self.models,
                 prec_flag="--fp6", max_seq=65536, expert_profile=None, **kw)
@@ -36,6 +35,20 @@ class KvResidentTests(unittest.TestCase):
         self.assertNotIn("--kv-resident", cmd)
         self.assertNotIn("--kv-stream", cmd)
 
+    def test_explicit_zero_forwarded_for_iq(self):
+        for kv_mode in ("int8", "bf16"):
+            with self.subTest(kv_mode=kv_mode):
+                cmd, _ = self.build(kv_mode=kv_mode, kv_resident=0)
+                self.assertEqual(cmd[cmd.index("--kv-resident") + 1], "0")
+
+    def test_cli_preserves_omitted_and_zero(self):
+        for args, expected in (([], None), (["--kv-resident", "0"], 0)):
+            with self.subTest(args=args), patch.object(sys, "argv", ["serve.py", "--api-key", "test", "--tokenizer", str(self.repo), *args]), \
+                    patch.object(serve, "build_default_engine_cmd", side_effect=RuntimeError("stop")) as build:
+                with self.assertRaisesRegex(RuntimeError, "stop"):
+                    serve.main()
+                self.assertEqual(build.call_args.kwargs["kv_resident"], expected)
+
     def test_builder_rejects_non_iq_and_non_int8(self):
         for kw in ({"track": "nvfp4"}, {"track": "metal"}, {"kv_mode": "bf16"}):
             with self.subTest(kw=kw), self.assertRaises(ValueError):
@@ -46,7 +59,7 @@ class KvResidentTests(unittest.TestCase):
             if tok:
                 (Path(td) / "tok").mkdir()
             return subprocess.run([sys.executable, str(REPO / "tools/serve.py"),
-                "--models-dir", td, "--tokenizer", str(Path(td) / "tok"), *args],
+                "--models-dir", td, "--tokenizer", str(Path(td) / "tok"), "--api-key", "test", *args],
                 cwd=REPO, capture_output=True, text=True, timeout=60)
 
     def test_legacy_kv_stream_flags_rejected_even_zero(self):
@@ -74,6 +87,8 @@ class KvResidentTests(unittest.TestCase):
         r = self.run_cli("--help")
         self.assertEqual(r.returncode, 0)
         self.assertNotIn("kv-stream", r.stdout)
+        self.assertIn("default 65536 for INT8 windows >=65536, otherwise 0", " ".join(r.stdout.split()))
+        self.assertIn("0 disables", r.stdout)
 
 if __name__ == "__main__":
     unittest.main()
