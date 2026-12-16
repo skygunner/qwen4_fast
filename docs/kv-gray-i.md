@@ -4,7 +4,9 @@
 
 ## 开始测试
 
-1. 在 [预发布列表](https://github.com/skygunner/qwen4_fast/releases) 选择目标标签。预编译包仅适用于 Linux x86_64、NVIDIA sm_86。按本机 cuBLAS 主版本选择 cu12 或 cu13，下载同页 SHA256SUMS.txt，在空目录按发布说明校验和解压。保留原引擎和启动脚本。包内不含权重、CUDA 运行库或服务代码。其他架构可参考 [源码构建](../install.md)，尚未实机验证。
+1. 从 [Gray K 预发布页](https://github.com/skygunner/qwen4_fast/releases/tag/261216-52e7b4e) 下载一个 IQ 引擎包和同页的 `SHA256SUMS.txt`，按发布说明校验后解压到空目录。保留原引擎和启动脚本。权重与服务源码需单独准备。
+   - **Windows x64** 的 ZIP 支持编译目标 `sm_80/86/89/90/120`。按 NVIDIA 驱动支持的 CUDA 版本选择 cu12（12.8.1）或 cu13（13.0.2）。请将包内 DLL 与 `qwen4_fast_iq.exe` 放在同一目录。两包均已在 Windows 验证程序加载和命令行参数检查，尚未实测 GPU 推理。
+   - **Linux x86_64** 的 `.tar.gz` 面向 `sm_86`，按本机 cuBLAS 主版本选择 cu12 或 cu13，运行库另装。其他架构可参考[源码构建](../install.md)。
 2. 从该标签检出服务代码，使用已有的 IQ 启动命令或 [Live GGUF 示例](gguf-live.md)。把脚本副本中的引擎路径指向新二进制。在 `--engine-cmd` 引号内设置以下原生参数，替换同名旧参数。服务参数 `--thinking-budget 16384` 保留在引号外。先沿用能稳定运行的窗口大小。自动启动 CUDA IQ 时可把 `--kv int8 --kv-resident 0` 直接传给 `tools/serve.py`。旧的 `--kv-stream` 和 `--kv-stream-slots` 会报错。
 
    ```bash

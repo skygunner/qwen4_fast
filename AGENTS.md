@@ -71,3 +71,4 @@ cd web && npm ci && npm run build
 6. **Windows / MSVC Portability & CI Discipline:**
    - Watch for MSVC CUDA quirks in `csrc/engine.cu` and `csrc/engine_iq.cu` (e.g., nested-lambda `constexpr` captures and POSIX-only headers `#ifdef _WIN32`).
    - `.github/workflows/ci.yml` gates pushes/PRs with shell (`bash -n`), PowerShell AST parsing, Python compile/unit tests, and `macos-15` Metal builds; `.github/workflows/build-release.yml` builds Linux (`sm_80..120a`), Windows (`sm_80..120a`), and macOS (`arm64`) release archives with `SHA256SUMS.txt` and `release-manifest.json`.
+   - For every `skygunner/qwen4_fast` release and prerelease, check the configured Windows builder. When reachable, build Windows x64 IQ natively from the release tag with CUDA 12.8 and 13.x. Verify both ZIPs, include their hashes in `SHA256SUMS.txt`, and state whether Windows GPU inference was tested. If the builder is offline, note the missing packages and continue the Linux release.
