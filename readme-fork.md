@@ -4,11 +4,11 @@
 
 已有原版 GGUF 的用户可参考 [CUDA IQ 直接加载指南](docs/gguf-live.md)，省去主干 Q4IQ 转换。
 
-## Gray J 灰度测试
+## Gray K 灰度测试
 
-[Gray J](CHANGELOG.md) 统一了 10 个 IQ 启动脚本的默认配置，前缀缓存设为 4 槽，思考预算保持 16384。使用 Gray I 的用户可沿用原引擎，更新本标签的脚本和服务代码后重启。
+[Gray K](CHANGELOG.md) 需要同时更新 IQ 引擎、启动脚本和服务代码。10 个 IQ 启动脚本沿用 4 个前缀槽和 16384 思考预算。
 
-CUDA IQ 支持可选的 INT8 KV 驻留池。主存保存完整历史，在显存中保留常用页，给 MoE 专家腾出空间。KV Streaming 默认关闭。已有用户可先读[启用、验证和回退步骤](docs/kv-gray-i.md)，再看 [12 GB 显卡实测](benchmarks/kv-gray-i/README.md)。保持日常思考预算即可。
+CUDA IQ 的 INT8 窗口达到 65536 token 时，KV Streaming 默认每层在显存中驻留 65536 token，主存保存完整历史。长窗口可为专家腾出显存，恰好 64K 时反而增加开销。用 `--kv-resident 0` 关闭并重启。见[验证和回退步骤](docs/kv-gray-i.md)与[本版验证](benchmarks/kv-gray-k/checks.txt)。
 
 ## 本分支改进了什么
 
@@ -72,7 +72,7 @@ QWEN4_MODELS_DIR="$HOME/.qwen4_fast/models" \
 |---|---|---|
 | 服务 `--host`、`--port` | `127.0.0.1`、`8080` | 脚本用 `QWEN4_HOST`、`QWEN4_PORT` 覆盖。监听 `0.0.0.0` 必须设置 `QWEN4_API_KEY` |
 | 服务 `--track`、`--mode` | `auto`、`hybrid` | 示例指定 `iq3_xxs`。可用 `nospec` 对照关闭投机解码的表现 |
-| `--kv-resident` | `0`，关闭 | 仅 CUDA IQ INT8。每层 GPU 驻留 token 数，须为 4 的倍数且不超过 `--max-seq`。先对照 0 和 16384 |
+| `--kv-resident` | INT8 且 `--max-seq >= 65536` 时为 `65536`，其余为 `0` | 每层 GPU 驻留 token 数，须为 4 的倍数且不超过 `--max-seq`。`0` 关闭，显存紧张可对照 `16384` |
 | `--prefix-cache-slots` | `0`，关闭 | 可选 0–32。根目录启动脚本设为 4，带 DFlash2 时每槽约占 73 MiB 锁页内存。`--no-prefix-cache` 关闭 |
 | `--pf-chunk` | 自动，12 GB 档通常为 4096 | 可指定 4096 或 8192。多轮对话优先试 4096，长输入可对比 8192 |
 | `--ple-io` | `ram` | `direct` 减少内存占用，速度受存储影响 |

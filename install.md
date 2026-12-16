@@ -2,7 +2,7 @@
 
 请帮我安装并验证 [qwen4_fast FastCache 的 dev 分支](https://github.com/skygunner/qwen4_fast/tree/dev)。以下步骤适用于 Linux、NVIDIA CUDA 和 IQ3_XXS。先了解我的环境，再实际执行安装和测试。
 
-复现 [Gray J](CHANGELOG.md) 时，使用预发布页的源码标签代替下文的 `dev`，保留已有模型和自定义脚本。Gray I 的配套引擎可继续使用。仅在用户指定测试 [INT8 KV 驻留](docs/kv-gray-i.md) 时添加 `--kv-resident`。
+复现 [Gray K](CHANGELOG.md) 时，使用预发布页同一标签的源码和新引擎，保留已有模型和自定义脚本。CUDA IQ 的 INT8 窗口达到 65536 token 时默认启用 [KV Streaming](docs/kv-gray-i.md)。如需原生全显存 KV，显式设置 `--kv-resident 0`。
 
 ## 1. 先问我
 

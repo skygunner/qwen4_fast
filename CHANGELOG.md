@@ -1,12 +1,19 @@
 # FastCache 更新记录 / Changelog
 
-## 未发布 · CUDA IQ 与服务端修复
+## Gray K · 2026-12-16 · 预发布
+
+**请同时升级 CUDA IQ 二进制和同标签的服务代码。** Gray I / J 的旧引擎不会自动启用 KV Streaming。保留原模型和配置，检查已有启动命令是否显式关闭了驻留池。
+
+- CUDA IQ 最终使用 INT8 KV 且窗口至少 65536 token 时，默认每层驻留 **65536 token**。更短窗口和其他 KV 格式沿用原路径。显式值优先，使用 `--kv-resident 0` 关闭并重启。
+- 256K 窗口需要约 2.66 GiB 额外锁页主存。64K 窗口的默认池覆盖整个窗口，暂存和元数据预计多用 71.75 MiB 显存。可比较 0、16384 和默认值。[升级与回退](docs/kv-gray-i.md) · [本版验证记录](benchmarks/kv-gray-k/checks.txt)
 
 - 长前缀命中后追加 9–64 个 token 时，符合条件的 INT8 KV Streaming 请求按需读取稀疏页，减少首批等待。要求至少复用 32768 个 token、每层驻留至少 16384 个 token。启动日志会显示预计净显存节省量，池过大时告警。[测试数据与适用范围](benchmarks/iq-post-gray-j/README.md)
-- 使用当前源码构建 IQ 引擎。自动启动 CUDA IQ 时可直接向 `tools/serve.py` 传 `--kv int8 --kv-resident 16384`。自定义引擎仍将这两个参数写在 `--engine-cmd` 引号内。旧的 `--kv-stream` 和 `--kv-stream-slots` 会明确报错。Streaming 默认关闭。
+- 使用当前源码构建 IQ 引擎。自动启动 CUDA IQ 时可直接向 `tools/serve.py` 传 `--kv int8 --kv-resident 16384`。自定义引擎仍将这两个参数写在 `--engine-cmd` 引号内。旧的 `--kv-stream` 和 `--kv-stream-slots` 会明确报错。
 - `qwen4 update` 默认只检查本 fork 的稳定版，要求平台匹配和 SHA-256 校验。灰度版从 [Releases](https://github.com/skygunner/qwen4_fast/releases) 手动安装。
 - Chat Completions 的同步和流式请求在可见正文命中停止串时结束，保留此前的工具调用，丢弃后续调用。CPU 与 CUDA 视觉编码修正了放大网格时的顶部和左侧位置插值。
 - 启动脚本继续使用 4 个前缀槽和 16384 思考预算。非整块思考续算仍在实验中。K8V4 尚未启用。
+
+**English.** Upgrade both the IQ binary and server. INT8 CUDA IQ now defaults to a 65,536-token resident pool per layer for windows of at least 65,536 tokens. Pass `--kv-resident 0` to disable it. Check pinned host memory and expert residency before increasing context. The non-aligned thinking continuation experiment remains separate.
 
 ## Gray J · 2026-12-16 · 预发布
 

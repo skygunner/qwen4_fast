@@ -1,0 +1,107 @@
+Gray K | 2026-12-16 | Linux x86_64 RTX 3080 Ti 12 GB sm_86
+IQ3_XXS, IQ4_NL PLE, DFlash2 Q4, expert profile, 192 MiB reserve, pf-chunk 4096.
+INT8, no --kv-resident argument. Each row reports prompt, output count,
+nospec == dflash2 == hybrid and all streams == Gray J control (token IDs).
+Board uses PROMPTS_BOARD and build_niah_prompt_ids(length, 1234567),
+direct PLE, max-seq 65536, no prefix cache. Long uses RAM PLE,
+max-seq 262144 and four cache slots. Greedy, max-new 128.
+Estimated KV savings are allocation estimates. Experts are startup observations.
+
+cuBLAS 12
+3cf426bcbad44782da5f3a2d8b2182e8840f8accf177bd6a8d9bcddf1e67bdbe
+--kv-resident ON: 16384 slots/layer (65536 tokens/layer, 68.0 MB/layer VRAM), host KV pools 0.66 GiB pinned
+  Estimated KV VRAM savings vs native INT8 incl. staging and metadata: -71.75 MiB
+Experts resident: 6728/10240 (65.7% VRAM = 7.37 GiB, Hybrid-CPU+DMA RAM = 11.28 GiB, profile=yes
+prose 128 True True
+code 128 True True
+json 128 True True
+edit 128 True True
+4095 128 True True
+4096 128 True True
+4097 128 True True
+20479 128 True True
+20480 128 True True
+20481 128 True True
+40960 128 True True
+--kv-resident ON: 16384 slots/layer (65536 tokens/layer, 68.0 MB/layer VRAM), host KV pools 2.66 GiB pinned
+  Estimated KV VRAM savings vs native INT8 incl. staging and metadata: +1762.37 MiB
+Experts resident: 6467/10240 (63.2% VRAM = 7.09 GiB, Hybrid-CPU+DMA RAM = 11.28 GiB, profile=yes
+reused and prefilled [('0', '261454'), ('258048', '3406'), ('258048', '3406')]
+passkey in response [True, True, True]
+261454 128 True True
+
+cuBLAS 13
+e1806ad2bd21048d31a6e165dee20462fe3164c8d933703c88d44479a0773fee
+--kv-resident ON: 16384 slots/layer (65536 tokens/layer, 68.0 MB/layer VRAM), host KV pools 0.66 GiB pinned
+  Estimated KV VRAM savings vs native INT8 incl. staging and metadata: -71.75 MiB
+Experts resident: 6728/10240 (65.7% VRAM = 7.37 GiB, Hybrid-CPU+DMA RAM = 11.28 GiB, profile=yes
+prose 128 True True
+code 128 True True
+json 128 True True
+edit 128 True True
+4095 128 True True
+4096 128 True True
+4097 128 True True
+20479 128 True True
+20480 128 True True
+20481 128 True True
+40960 128 True True
+--kv-resident ON: 16384 slots/layer (65536 tokens/layer, 68.0 MB/layer VRAM), host KV pools 2.66 GiB pinned
+  Estimated KV VRAM savings vs native INT8 incl. staging and metadata: +1762.37 MiB
+Experts resident: 6467/10240 (63.2% VRAM = 7.09 GiB, Hybrid-CPU+DMA RAM = 11.28 GiB, profile=yes
+reused and prefilled [('0', '261454'), ('258048', '3406'), ('258048', '3406')]
+passkey in response [True, True, True]
+261454 128 True True
+
+Additional cu12 launches | max-seq, KV mode, requested resident tokens (None = omitted)
+Prompt lengths 512,32768,32777,32832 at 128K. Last two tested in all three modes.
+Other windows tested at 512. ID digests are SHA-256 prefixes. INT4 is startup-only coverage.
+case 131072 int8 None
+--kv-resident ON: 16384 slots/layer (65536 tokens/layer
+Estimated KV VRAM savings vs native INT8 incl. staging and metadata: +539.62 MiB
+Experts resident: 6637/10240 (64.8% VRAM = 7.27 GiB
+512 hybrid 2a993427a851ade2
+32768 hybrid 326693f9e907dbcb
+32777 hybrid 472ca42870af6743
+32777 nospec 472ca42870af6743
+32777 dflash2 472ca42870af6743
+32832 hybrid 559183d18c6921af
+32832 nospec 559183d18c6921af
+32832 dflash2 559183d18c6921af
+case 131072 int8 0
+Experts resident: 6160/10240 (60.2% VRAM = 6.75 GiB
+512 hybrid 2a993427a851ade2
+32768 hybrid 326693f9e907dbcb
+32777 hybrid 472ca42870af6743
+32777 nospec 472ca42870af6743
+32777 dflash2 472ca42870af6743
+32832 hybrid 559183d18c6921af
+32832 nospec 559183d18c6921af
+32832 dflash2 559183d18c6921af
+case 131072 auto 65536
+--kv-resident ON: 16384 slots/layer (65536 tokens/layer
+Estimated KV VRAM savings vs native INT8 incl. staging and metadata: +539.62 MiB
+Experts resident: 6637/10240 (64.8% VRAM = 7.27 GiB
+512 hybrid 2a993427a851ade2
+32768 hybrid 326693f9e907dbcb
+32777 hybrid 472ca42870af6743
+32777 nospec 472ca42870af6743
+32777 dflash2 472ca42870af6743
+32832 hybrid 559183d18c6921af
+32832 nospec 559183d18c6921af
+32832 dflash2 559183d18c6921af
+case 32768 int8 None
+Experts resident: 7099/10240 (69.3% VRAM = 7.78 GiB
+512 hybrid 2a993427a851ade2
+case 65536 int4 None
+Experts resident: 7070/10240 (69.0% VRAM = 7.75 GiB
+512 hybrid 6a16bad11379cf08
+
+cuobjdump --dump-resource-usage | nonzero STACK entries / 711 | Gray J -> Gray K
+cu12 sm_86 0 -> 0, sm_89 0 -> 0, sm_120a 19 -> 19. Last two are build checks only.
+cu13 sm_86 1 -> 1, k_moe_gu_silu_q8_pf<12> STACK:8 LOCAL:0 in both releases.
+Ran 167 tests in 3.638s
+OK
+Ran 34 tests in 15.690s
+OK (skipped=1)
+Budget test skipped because the merge base already includes thinking budget.
