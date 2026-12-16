@@ -19,6 +19,7 @@ class KvResidentTests(unittest.TestCase):
         for n in ("qwen4_fast_iq", "qwen4_fast", "qwen4_fast_metal"):
             serve._exe(self.repo / n).write_bytes(b"bin")
 
+    @patch.object(sys, "platform", "linux")
     def build(self, **kw):
         kw.setdefault("track", "iq3_xxs")
         kw.setdefault("kv_mode", "int8")
@@ -42,7 +43,8 @@ class KvResidentTests(unittest.TestCase):
 
     def run_cli(self, *args, tok=False):
         with tempfile.TemporaryDirectory() as td:
-            if tok: (Path(td) / "tok").mkdir()
+            if tok:
+                (Path(td) / "tok").mkdir()
             return subprocess.run([sys.executable, str(REPO / "tools/serve.py"),
                 "--models-dir", td, "--tokenizer", str(Path(td) / "tok"), *args],
                 cwd=REPO, capture_output=True, text=True, timeout=60)
