@@ -4,7 +4,7 @@
 
 ### Qwen4-35B-A3B, compiled for your machine.
 
-[FastCache fork / 中文说明](readme-fork.md) · [Gray I INT8 KV preview / 灰度指南](docs/kv-gray-i.md)
+[FastCache fork / 中文说明](readme-fork.md) · [Gray J changelog / 更新记录](CHANGELOG.md) · [INT8 KV streaming / 灰度指南](docs/kv-gray-i.md)
 
 One line installs a native build for your NVIDIA GPU or Mac, tuned to balance speed with quality.
 

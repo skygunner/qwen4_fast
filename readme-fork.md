@@ -4,9 +4,11 @@
 
 已有原版 GGUF 的用户可参考 [CUDA IQ 直接加载指南](docs/gguf-live.md)，省去主干 Q4IQ 转换。
 
-## Gray I 灰度测试
+## Gray J 灰度测试
 
-CUDA IQ 新增可选的 INT8 KV 驻留池。主存保存完整历史，在显存中保留常用页，给 MoE 专家腾出空间。默认关闭。已有用户可先读[启用、验证和回退步骤](docs/kv-gray-i.md)，再看 [12 GB 显卡实测](benchmarks/kv-gray-i/README.md)。保持日常思考预算即可。
+[Gray J](CHANGELOG.md) 统一了 10 个 IQ 启动脚本的默认配置，前缀缓存设为 4 槽，思考预算保持 16384。使用 Gray I 的用户可沿用原引擎，更新本标签的脚本和服务代码后重启。
+
+CUDA IQ 支持可选的 INT8 KV 驻留池。主存保存完整历史，在显存中保留常用页，给 MoE 专家腾出空间。KV Streaming 默认关闭。已有用户可先读[启用、验证和回退步骤](docs/kv-gray-i.md)，再看 [12 GB 显卡实测](benchmarks/kv-gray-i/README.md)。保持日常思考预算即可。
 
 ## 本分支改进了什么
 
@@ -14,7 +16,7 @@ CUDA IQ 新增可选的 INT8 KV 驻留池。主存保存完整历史，在显存
 
 PLE 是模型用到的 n-gram 查找表。本分支支持 IQ4_NL、Q8_0 和 BF16 表，可常驻内存，也可在 Linux 上按需直读。直读模式会缓存常用行，并在计算当前块时预取下一块。短提示也能命中行缓存。另有专家调度和 sm_86 的 INT8 QSA 预填充优化，满足条件时自动生效。
 
-本轮修复了图像或视频后纯文本的位置偏移、Top-64 并列分数的同步问题，以及流式停止词和 Responses 工具调用顺序。详见[灰度验收报告](benchmarks/fastcache-sm86-audit/README.md)。更新已有安装后请重新编译 IQ 引擎，并重启 Python 服务，让两部分改动都生效。
+此前版本修复了图像或视频后纯文本的位置偏移、Top-64 并列分数的同步问题，以及流式停止词和 Responses 工具调用顺序。详见[灰度验收报告](benchmarks/fastcache-sm86-audit/README.md)。从旧版升级时，若引擎源码有变化，请更新 IQ 引擎并重启 Python 服务。
 
 ## 交给你的 Agent 安装配置
 
@@ -50,13 +52,13 @@ QWEN4_MODELS_DIR="$HOME/.qwen4_fast/models" \
 ./run-iq3-xxs-gsq-rco-128k-pf4096-ngram-iq4nl-ram.sh
 ```
 
-打开 <http://127.0.0.1:8080/>，客户端 API 地址为 `http://127.0.0.1:8080/v1`。根目录提供六个 `run-*.sh` 示例，均以脚本所在目录为工作目录。
+打开 <http://127.0.0.1:8080/>，客户端 API 地址为 `http://127.0.0.1:8080/v1`。根目录的 10 个 `run-*.sh` 示例均以脚本所在目录为工作目录。下表列出其中 6 个。
 
 | 上下文与分块 | RAM | Direct |
 |---|---|---|
 | 128K，4096，4 槽 | [运行脚本](run-iq3-xxs-gsq-rco-128k-pf4096-ngram-iq4nl-ram.sh) | [运行脚本](run-iq3-xxs-gsq-rco-128k-pf4096-ngram-iq4nl-direct.sh) |
 | 128K，8192，4 槽 | [运行脚本](run-iq3-xxs-gsq-rco-128k-pf8192-ngram-iq4nl-ram.sh) | [运行脚本](run-iq3-xxs-gsq-rco-128k-pf8192-ngram-iq4nl-direct.sh) |
-| 4096，关闭前缀缓存 | [64K](run-iq3-xxs-gsq-rco-64k-pf4096.sh) · [128K](run-iq3-xxs-gsq-rco-128k-pf4096.sh) | — |
+| 简版，4096，4 槽 | [64K](run-iq3-xxs-gsq-rco-64k-pf4096.sh) · [128K](run-iq3-xxs-gsq-rco-128k-pf4096.sh) | — |
 
 ### Direct 灰度对比
 
@@ -66,12 +68,12 @@ QWEN4_MODELS_DIR="$HOME/.qwen4_fast/models" \
 
 下表列出程序默认值。脚本会覆盖部分默认值。服务参数写在 `tools/serve.py` 后，IQ 引擎参数放在 `--engine-cmd` 的引号内。
 
-| 参数 | 默认值 | 用途与建议 |
+| 参数 | 直接调用服务或引擎的默认值 | 用途与建议 |
 |---|---|---|
 | 服务 `--host`、`--port` | `127.0.0.1`、`8080` | 脚本用 `QWEN4_HOST`、`QWEN4_PORT` 覆盖。监听 `0.0.0.0` 必须设置 `QWEN4_API_KEY` |
 | 服务 `--track`、`--mode` | `auto`、`hybrid` | 示例指定 `iq3_xxs`。可用 `nospec` 对照关闭投机解码的表现 |
 | `--kv-resident` | `0`，关闭 | 仅 CUDA IQ INT8。每层 GPU 驻留 token 数，须为 4 的倍数且不超过 `--max-seq`。先对照 0 和 16384 |
-| `--prefix-cache-slots` | `0`，关闭 | 可选 0–32。建议 4，带 DFlash2 时每槽约占 73 MiB 锁页内存。`--no-prefix-cache` 关闭 |
+| `--prefix-cache-slots` | `0`，关闭 | 可选 0–32。根目录启动脚本设为 4，带 DFlash2 时每槽约占 73 MiB 锁页内存。`--no-prefix-cache` 关闭 |
 | `--pf-chunk` | 自动，12 GB 档通常为 4096 | 可指定 4096 或 8192。多轮对话优先试 4096，长输入可对比 8192 |
 | `--ple-io` | `ram` | `direct` 减少内存占用，速度受存储影响 |
 | `--ple-direct-cache` | Direct 下 262144 行，可选上限 524288 行 | 设为 0 关闭行缓存，与前缀缓存独立。重复长输入工作集较大时可显式设 524288（FIFO 不变）。IQ4_NL 行数据约 36 MiB，不含索引 |

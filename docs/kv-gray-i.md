@@ -1,11 +1,11 @@
-# Gray I · CUDA IQ 灰度指南
+# Gray I / J · CUDA IQ 灰度指南
 
-这版适合希望在小显存上运行长对话、同时有充足主存的用户。默认关闭 KV Streaming。另一个独立改动会在启用多槽前缀缓存时自动生效，减少完整分块后追加文本的重算。
+[Gray J](../CHANGELOG.md) 沿用 Gray I 的 IQ 引擎。两个版本均适合希望在小显存上运行长对话、同时有充足主存的用户。默认关闭 KV Streaming。另一个独立改动会在启用多槽前缀缓存时自动生效，减少完整分块后追加文本的重算。
 
 ## 开始测试
 
-1. 在 [预发布列表](https://github.com/skygunner/qwen4_fast/releases) 选择 Gray I。预编译包仅适用于 Linux x86_64、NVIDIA sm_86。按本机 cuBLAS 主版本选择 cu12 或 cu13，下载同页 SHA256SUMS.txt，在空目录按发布说明校验和解压。保留原引擎和启动脚本。包内不含权重、CUDA 运行库或服务代码。其他架构可参考 [源码构建](../install.md)，尚未实机验证。
-2. 从该标签检出服务代码，使用已有的 IQ 启动命令或 [Live GGUF 示例](gguf-live.md)。把脚本副本中的引擎路径指向新二进制。在 `--engine-cmd` 引号内设置以下原生参数，替换同名旧参数。服务参数 `--thinking-budget 16384` 保留在引号外。先沿用能稳定运行的窗口大小。
+1. 在 [预发布列表](https://github.com/skygunner/qwen4_fast/releases) 选择目标标签。预编译包仅适用于 Linux x86_64、NVIDIA sm_86。按本机 cuBLAS 主版本选择 cu12 或 cu13，下载同页 SHA256SUMS.txt，在空目录按发布说明校验和解压。保留原引擎和启动脚本。包内不含权重、CUDA 运行库或服务代码。其他架构可参考 [源码构建](../install.md)，尚未实机验证。
+2. 从该标签检出服务代码，使用已有的 IQ 启动命令或 [Live GGUF 示例](gguf-live.md)。把脚本副本中的引擎路径指向新二进制。在 `--engine-cmd` 引号内设置以下原生参数，替换同名旧参数。服务参数 `--thinking-budget 16384` 保留在引号外。先沿用能稳定运行的窗口大小。Gray J 的 IQ 启动脚本已设四槽和 16384 思考预算。请使用引擎的 `--kv-resident`，服务端的 `--kv-stream` 不会启用本版 IQ 驻留池。
 
    ```bash
    --kv int8 --kv-resident 0 --pf-chunk 4096 --prefix-cache-slots 4
@@ -25,4 +25,4 @@
 
 ## English quick start
 
-Use a separate copy of the Gray I Linux x86_64 sm_86 IQ binary matching your cuBLAS major version. Keep your existing model, server thinking budget and context limit. Inside `--engine-cmd`, compare `--kv int8 --kv-resident 0` with `--kv int8 --kv-resident 16384` after restarting. Check for `--kv-resident ON`. A 256K window requires about 2.66 GiB of additional pinned system memory. The pool does not extend the context limit. Remove the new flag to revert to the old binary. Unaligned prompts may still pause at the thinking-to-answer transition.
+Gray J uses the same IQ engine as Gray I. Use a separate copy of the Linux x86_64 sm_86 IQ binary matching your cuBLAS major version. Keep your existing model, server thinking budget and context limit. Inside `--engine-cmd`, compare `--kv int8 --kv-resident 0` with `--kv int8 --kv-resident 16384` after restarting. Check for `--kv-resident ON`. A 256K window requires about 2.66 GiB of additional pinned system memory. The pool does not extend the context limit. Remove the new flag to revert to the old binary. Unaligned prompts may still pause at the thinking-to-answer transition.

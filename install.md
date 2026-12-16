@@ -2,7 +2,7 @@
 
 请帮我安装并验证 [qwen4_fast FastCache 的 dev 分支](https://github.com/skygunner/qwen4_fast/tree/dev)。以下步骤适用于 Linux、NVIDIA CUDA 和 IQ3_XXS。先了解我的环境，再实际执行安装和测试。
 
-Gray I 灰度用户可参考 [INT8 KV 驻留测试](docs/kv-gray-i.md)。仅在用户指定测试时添加引擎参数，保留日常思考预算。
+复现 [Gray J](CHANGELOG.md) 时，使用预发布页的源码标签代替下文的 `dev`，保留已有模型和自定义脚本。Gray I 的配套引擎可继续使用。仅在用户指定测试 [INT8 KV 驻留](docs/kv-gray-i.md) 时添加 `--kv-resident`。
 
 ## 1. 先问我
 
@@ -58,7 +58,7 @@ nvcc -O3 -std=c++17 --use_fast_math -Icsrc -arch="$GPU_ARCH" \
   "${cpu_flags[@]}" csrc/engine_iq.cu -lcublas -o qwen4_fast_iq
 ```
 
-交付时记录 CPU 型号、检测到的指令集、GPU 型号、目标架构、CUDA 版本和实际编译命令。确认启动脚本调用本次构建的 `./qwen4_fast_iq`。更新后重启已获准管理的服务。用 `qwen4 --stop` 停止托管服务时，若记录的 PID 与健康接口不符或无法确认身份，先核对端口和进程，勿强制终止。
+交付时记录 CPU 型号、检测到的指令集、GPU 型号、目标架构、CUDA 版本和实际编译命令。确认启动脚本调用本次构建的 `./qwen4_fast_iq`。更新后重启已获准管理的服务。用 `qwen4 stop --port 8080` 停止托管服务或同一源码目录下手动启动的 Linux 服务，端口按实际配置替换。若 PID 与健康接口不符或无法确认身份，先核对端口和进程，勿强制终止。
 
 ## 4. 复用或下载模型
 
@@ -97,7 +97,7 @@ export QWEN4_PORT=8080
 
 `sk_example` 只是占位符。外部监听时使用真实的随机密钥，限制访问来源，不要把密钥写入仓库、命令行参数、日志或交付报告。普通 HTTP 不加密，不要直接暴露到公网。
 
-优先使用 RAM 示例。内存不足且文件系统支持 O_DIRECT 时改用同名 Direct 示例。显存不足时试 64K 示例，并告知我该示例默认关闭前缀缓存。保留选定的启动命令和非敏感配置，确保我能再次启动。
+优先使用 RAM 示例。内存不足且文件系统支持 O_DIRECT 时改用同名 Direct 示例。显存不足时试 64K 示例。根目录 10 个 IQ 脚本均设置 `--prefix-cache-slots 4`，配合 DFlash2 约需 292 MiB 锁页主存。直接调用 IQ 引擎时仍默认关闭前缀缓存。保留选定的启动命令和非敏感配置，确保我能再次启动。
 
 Direct 默认开启预取和 262144 行 FIFO 缓存。完整单块输入从 512 tokens 起可重叠读取。重复长代码较多时，可在脚本副本的 `--engine-cmd` 内试 `--ple-direct-cache 524288`。每个参数只写一次。不要默认启用 `--debug=true`，诊断时只分享脱敏的统计行。
 
