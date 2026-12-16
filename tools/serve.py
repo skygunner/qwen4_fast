@@ -468,10 +468,13 @@ def build_default_engine_cmd(
     kv_mode: Optional[str],
     expert_profile: Optional[str],
     iq_model: Optional[Any] = None,
+    kv_resident: int = 0,
 ) -> Tuple[List[str], str]:
     """Auto-detect binary, weights, KV precision, and 12 GB / 16 GB expert profile."""
     iq_model_path: Optional[Path] = validate_iq_model(iq_model, track) if iq_model is not None else None
     if iq_model_path is None and (sys.platform == "darwin" or track == "metal"):
+        if kv_resident:
+            raise ValueError("--kv-resident is only supported on the CUDA IQ backend, not Metal (--track metal / macOS)")
         chip, mem_gb = detect_apple_silicon()
         metal_bin = repo_root / "qwen4_fast_metal"
         if not metal_bin.exists():
@@ -529,6 +532,8 @@ def build_default_engine_cmd(
             track = "ud_iq4_xs" if vram_mb >= 22000 else "iq3_xxs"
 
     if track == "nvfp4":
+        if kv_resident:
+            raise ValueError("--kv-resident is only supported on the CUDA IQ backend, not the Blackwell NVFP4 backend (--track nvfp4)")
         binary = nvfp4_bin
         if not binary.exists():
             raise FileNotFoundError(f"Engine binary not found: {binary}. Run deploy.sh / deploy.ps1 first.")
@@ -562,6 +567,10 @@ def build_default_engine_cmd(
     else:
         kv = "int8"
 
+    # --kv-resident is IQ-only; range vs --max-seq is native-validated.
+    if kv_resident and kv != "int8":
+        raise ValueError(f"--kv-resident requires INT8 KV (pass --kv int8; resolved kv={kv})")
+
     model_path = iq_model_path if iq_model_path is not None else (
         models_dir / "ud_iq4_xs" / "qwen4_ud_iq4xs.q4iq"
         if is_ud_iq4
@@ -576,6 +585,8 @@ def build_default_engine_cmd(
         "--kv", kv,
         "--serve-stdin",
     ]
+    if kv_resident:
+        cmd.extend(["--kv-resident", str(kv_resident)])
     prof = expert_profile
     if not prof and 0 < vram_mb < (22000 if is_ud_iq4 else 15000):
         cand_a = repo_root / "profiles" / "expert_profile_q4ep.bin"
@@ -591,6 +602,8 @@ def build_default_engine_cmd(
     desc = f"{'ud_iq4_xs' if is_ud_iq4 else 'iq3_xxs'} (kv={kv}, max_seq={seq}, gpu={gpu_name or 'CUDA'})"
     if iq_model_path is not None:
         desc = f"iq ({iq_model_path.name}, kv={kv}, max_seq={seq}, gpu={gpu_name or 'CUDA'})"
+    if kv_resident:
+        desc += f", kv_resident={kv_resident}"
     return cmd, desc
 
 
@@ -3667,9 +3680,14 @@ def main() -> None:
     ap.add_argument("--thinking-budget", type=int, default=0, help="Thinking tokens allowed per reply before the server closes the thinking block and lets the model answer (default: 0 = off; a request can set its own with `thinking_budget`)")
     ap.add_argument("--thinking-budget-note", default=DEFAULT_THINK_BUDGET_NOTE, help="Sentence written at the end of thinking that the budget cuts short ('' = none)")
     ap.add_argument("--engine-cmd", default=None, help="Advanced: override exact engine command (must support --serve-stdin protocol)")
-    ap.add_argument("--kv-stream", action="store_true", help="KV streaming for QSA layers: host-authoritative K/V + VRAM slot pool + CLOCK residency (needs an engine with streaming support; requires --kv int8/int4)")
-    ap.add_argument("--kv-stream-slots", type=int, default=0, help="Streaming slot-pool size per layer (0 = engine default 8192)")
+    ap.add_argument("--kv-stream", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--kv-stream-slots", type=int, default=None, help=argparse.SUPPRESS)
+    ap.add_argument("--kv-resident", type=int, metavar="N", help="Resident KV tokens per QSA layer (auto CUDA IQ launch only; requires --kv int8)")
     args = ap.parse_args()
+    if args.kv_stream or args.kv_stream_slots is not None:
+        ap.error("--kv-stream/--kv-stream-slots are no longer supported; use --kv-resident N (with --kv int8 on the CUDA IQ backend) instead")
+    if args.kv_resident is not None and args.engine_cmd:
+        ap.error("--kv-resident cannot be combined with --engine-cmd; put '--kv int8 --kv-resident N' inside --engine-cmd instead")
     global MMPROJ_PATH
     MMPROJ_PATH = args.mmproj
 
@@ -3733,23 +3751,28 @@ def main() -> None:
             cmd = [a[1:-1] if len(a) >= 2 and a[0] == a[-1] and a[0] in ('"', "'") else a for a in raw_parts]
         else:
             cmd = shlex.split(args.engine_cmd)
+        # Known IQ binaries have no --kv-stream (native rejects it too); other
+        # custom commands are passed verbatim and may legitimately support it.
+        if cmd and Path(cmd[0]).name in ("qwen4_fast_iq", "qwen4_fast_iq.exe") and any(
+                t.partition("=")[0] in ("--kv-stream", "--kv-stream-slots") for t in cmd[1:]):
+            ap.error("stale --kv-stream/--kv-stream-slots in --engine-cmd; use '--kv int8 --kv-resident N' inside --engine-cmd instead")
         backend_desc = f"custom ({cmd[0]})"
     else:
         prec_flag = "--fp4" if args.fp4 else "--fp6"
-        cmd, backend_desc = build_default_engine_cmd(
-            repo_root=repo_root,
-            models_dir=models_dir,
-            track=args.track,
-            prec_flag=prec_flag,
-            max_seq=args.max_seq,
-            kv_mode=args.kv,
-            expert_profile=args.expert_profile,
-            iq_model=args.iq_model,
-        )
-        if args.kv_stream:
-            cmd.append("--kv-stream")
-            if args.kv_stream_slots > 0:
-                cmd.extend(["--kv-stream-slots", str(args.kv_stream_slots)])
+        try:
+            cmd, backend_desc = build_default_engine_cmd(
+                repo_root=repo_root,
+                models_dir=models_dir,
+                track=args.track,
+                prec_flag=prec_flag,
+                max_seq=args.max_seq,
+                kv_mode=args.kv,
+                expert_profile=args.expert_profile,
+                iq_model=args.iq_model,
+                kv_resident=args.kv_resident or 0,
+            )
+        except ValueError as e:
+            ap.error(str(e))
 
     eff_max_seq = 65536
     if "--max-seq" in cmd:
