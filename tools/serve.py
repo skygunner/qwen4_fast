@@ -23,6 +23,7 @@ Supports:
 from __future__ import annotations
 
 import argparse
+import array
 import hmac
 import ipaddress
 import json
@@ -43,6 +44,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
+import zlib
 from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -57,14 +59,15 @@ TOK_THINK_START = 248068        # <think>
 TOK_THINK_END = 248069          # </think>
 
 DEFAULT_MODEL_ID = "qwen4-35b-a3b"
+GEN_MAX_BODY_BYTES = 64 * 1024 * 1024  # bound for generation-path JSON bodies (images/video base64 included)
 REASONING_EFFORTS = ("off", "low", "high", "xhigh")
 LEGACY_MODEL_ID = "Qwen4-35B-A3B"  # pre-existing public alias, served alongside ctx.model_id when distinct
 SHOW_MAX_BODY_BYTES = 64 * 1024  # bound for POST /api/show JSON bodies
-GEN_MAX_BODY_BYTES = 64 * 1024 * 1024  # bound for generation-path JSON bodies (images/video base64 included)
 CONTEXT_MARGIN_TOKENS = 16      # Same headroom below --max-seq as the request paths and the engine keep
 # Thinking budget (--thinking-budget): what a reply keeps for its answer / tool call when thinking is cut short.
 THINK_BUDGET_MIN_ANSWER_TOKENS = 2048
 DEFAULT_THINK_BUDGET_NOTE = "I have thought enough; I will act now."
+DEFAULT_THINK_LOOP_NOTE = "I am repeating myself; let me stop thinking and give a direct answer now."
 VALID_DECODE_MODES = ("hybrid", "dflash2", "nospec")
 
 # --- vision (mmproj) support helpers ------------------------------------------------
@@ -251,6 +254,41 @@ def _replace_video_parts(obj):
     return rec(obj)
 
 
+def detect_thinking_loop(
+    tokens: List[int],
+    min_period: int = 6,
+    max_period: int = 128,
+    min_repeats: int = 4,
+    min_total: int = 96,
+) -> int:
+    """Detect an exact repeating token cycle at the tail of a <think> buffer.
+
+    Returns the repeating period `p` (>= min_period) when the tail contains at least
+    `max(min_repeats, ceil(min_total / p))` consecutive identical copies of a `p`-token block,
+    or 0 when no loop is present. Amortized O(max_period) per step via 2-point prefilter.
+    """
+    n = len(tokens)
+    if n < min_total:
+        return 0
+    last = tokens[-1]
+    max_p = min(max_period, n // min_repeats)
+    for p in range(min_period, max_p + 1):
+        if tokens[-1 - p] != last or tokens[-1 - 2 * p] != last:
+            continue
+        reps = max(min_repeats, (min_total + p - 1) // p)
+        if n < p * reps:
+            continue
+        block = tokens[n - p:]
+        matched = True
+        for r in range(2, reps + 1):
+            if tokens[n - r * p : n - (r - 1) * p] != block:
+                matched = False
+                break
+        if matched:
+            return p
+    return 0
+
+
 def _env_float(name: str, default: float) -> float:
     try:
         return float(os.environ.get(name, "") or default)
@@ -270,8 +308,8 @@ if not math.isfinite(ENGINE_READ_TIMEOUT_S) or ENGINE_READ_TIMEOUT_S <= 0:
     raise ValueError("QWEN4_ENGINE_READ_TIMEOUT must be finite and positive")
 
 
-def binary_supports_sampling(bin_path: Any) -> bool:
-    """Instant (<5 ms), zero-subprocess check for GEN_S lossless sampling support in native engine binary."""
+def _binary_contains_marker(bin_path: Any, marker: bytes) -> bool:
+    """Instant (<5 ms), zero-subprocess binary capability probe."""
     try:
         p = Path(bin_path)
         if not p.is_file():
@@ -280,18 +318,55 @@ def binary_supports_sampling(bin_path: Any) -> bool:
                 return False
             p = Path(resolved)
         overlap = b""
+        tail = max(16, len(marker))
         with open(p, "rb") as f:
             while True:
                 chunk = f.read(4 * 1024 * 1024)
                 if not chunk:
                     break
                 buf = overlap + chunk
-                if b"GEN_S" in buf:
+                if marker in buf:
                     return True
-                overlap = buf[-16:]
+                overlap = buf[-tail:]
         return False
     except OSError:
         return False
+
+
+def binary_supports_sampling(bin_path: Any) -> bool:
+    """Instant (<5 ms), zero-subprocess check for GEN_S lossless sampling support in native engine binary."""
+    return _binary_contains_marker(bin_path, b"GEN_S")
+
+
+def binary_supports_prefix_cache(bin_path: Any) -> bool:
+    """Instant (<5 ms), zero-subprocess check for --prefix-cache-slots support in native engine binary."""
+    return _binary_contains_marker(bin_path, b"--prefix-cache-slots")
+
+
+def _prompt_to_i64_array(ids: List[int]) -> array.array:
+    arr = array.array("q", ids)
+    if sys.byteorder != "little":
+        arr.byteswap()
+    return arr
+
+
+def _lcp_and_crc32(prev: array.array, cur: array.array) -> Tuple[int, int]:
+    """Fast C-speed memoryview binary-search LCP + IEEE CRC32 over little-endian int64 token IDs."""
+    n = min(len(prev), len(cur))
+    if n == 0:
+        return 0, 0
+    mp = memoryview(prev)
+    mc = memoryview(cur)
+    lo, hi = 0, n
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if mp[:mid] == mc[:mid]:
+            lo = mid
+        else:
+            hi = mid - 1
+    if lo == 0:
+        return 0, 0
+    return lo, zlib.crc32(mc[:lo]) & 0xFFFFFFFF
 
 
 def probe_gpu_memory() -> Dict[str, Any]:
@@ -1000,9 +1075,12 @@ class EngineWorker:
         self.proc: Optional[subprocess.Popen[str]] = None
         self.pending_img_lines: List[str] = []  # IMG stdin lines queued before the next GEN
         self.lock = threading.Lock()
-        # Set from the engine's `CAPS cancel_sigusr1` handshake (see start()). Older binaries
+        # Set from the engine's `CAPS ...` handshake (see start()). Older binaries
         # do not print it, and sending SIGUSR1 to those would kill the engine process.
         self.cancel_supported = False
+        self.delta_prompt_supported = False
+        self.sample_penalties_supported = False
+        self._last_prompt_arr: Optional[array.array] = None
         self.start()
 
     def start(self) -> None:
@@ -1034,6 +1112,9 @@ class EngineWorker:
         )
         assert self.proc.stdout is not None
         self.cancel_supported = False
+        self.delta_prompt_supported = False
+        self.sample_penalties_supported = False
+        self._last_prompt_arr = None
         for line in _engine_lines(self.proc):
             if not line:
                 rc = self.proc.wait()
@@ -1043,11 +1124,18 @@ class EngineWorker:
                 print("[serve] Engine READY (weights resident in VRAM).", flush=True)
                 return
             if s.startswith("CAPS"):
-                # e.g. `CAPS cancel_sigusr1`: the engine can abort a generation on SIGUSR1.
+                # e.g. `CAPS cancel_sigusr1 delta_prompt sample_penalties`
                 caps = set(s.split()[1:])
                 self.cancel_supported = "cancel_sigusr1" in caps and hasattr(signal, "SIGUSR1")
-                print(f"[serve] Engine caps: {' '.join(sorted(caps))}"
-                      f" (cancel={'on' if self.cancel_supported else 'off'})", flush=True)
+                self.delta_prompt_supported = "delta_prompt" in caps
+                self.sample_penalties_supported = "sample_penalties" in caps
+                print(
+                    f"[serve] Engine caps: {' '.join(sorted(caps))}"
+                    f" (cancel={'on' if self.cancel_supported else 'off'},"
+                    f" delta_prompt={'on' if self.delta_prompt_supported else 'off'},"
+                    f" penalties={'on' if self.sample_penalties_supported else 'off'})",
+                    flush=True,
+                )
                 continue
             if s:
                 print(f"[engine] {s}", flush=True)
@@ -1087,6 +1175,45 @@ class EngineWorker:
                     except Exception:
                         pass
         self.proc = None
+        self._last_prompt_arr = None
+
+    def _format_full_req(
+        self,
+        use_mode: str,
+        max_new: int,
+        stops_csv: str,
+        prompt_ids: List[int],
+        temperature: float,
+        top_p: float,
+        top_k: int,
+        eff_seed: int,
+        presence_penalty: float = 0.0,
+        frequency_penalty: float = 0.0,
+        repetition_penalty: float = 1.0,
+        min_p: float = 0.0,
+    ) -> str:
+        prompt_csv = ",".join(str(x) for x in prompt_ids)
+        if self.sampling_enabled:
+            want_pen = (
+                self.sample_penalties_supported
+                and (
+                    presence_penalty != 0.0
+                    or frequency_penalty != 0.0
+                    or repetition_penalty != 1.0
+                    or min_p != 0.0
+                )
+            )
+            if want_pen:
+                return (
+                    f"GEN_SP {use_mode} {max_new} {float(temperature):.6g} {float(top_p):.6g} "
+                    f"{int(top_k)} {eff_seed} {float(presence_penalty):.6g} {float(frequency_penalty):.6g} "
+                    f"{float(repetition_penalty):.6g} {float(min_p):.6g} {stops_csv} {prompt_csv}\n"
+                )
+            return (
+                f"GEN_S {use_mode} {max_new} {float(temperature):.6g} {float(top_p):.6g} "
+                f"{int(top_k)} {eff_seed} {stops_csv} {prompt_csv}\n"
+            )
+        return f"GEN {use_mode} {max_new} {stops_csv} {prompt_csv}\n"
 
     def stream_tokens(
         self,
@@ -1099,6 +1226,10 @@ class EngineWorker:
         top_k: int = 0,
         seed: Optional[int] = None,
         img_lines: Optional[List[str]] = None,
+        presence_penalty: float = 0.0,
+        frequency_penalty: float = 0.0,
+        repetition_penalty: float = 1.0,
+        min_p: float = 0.0,
     ) -> Iterable[Tuple[str, Any]]:
         """
         Yield ('tokens', [id, ...]) as each speculative verify step completes,
@@ -1106,37 +1237,85 @@ class EngineWorker:
         """
         use_mode = mode or self.default_mode
         stops_csv = ",".join(str(x) for x in stop_ids) if stop_ids else "-"
-        prompt_csv = ",".join(str(x) for x in prompt_ids)
         # per-request IMG lines: prefer the explicit argument (no shared-state race);
         # fall back to the queued attribute for legacy callers
         if img_lines is None:
             img_lines = self.pending_img_lines
             self.pending_img_lines = []
-        if self.sampling_enabled:
-            eff_seed = int(seed) if seed is not None else (int.from_bytes(os.urandom(8), "little") & ((1 << 63) - 1))
-            req_line = (
-                f"GEN_S {use_mode} {max_new} {float(temperature):.6g} {float(top_p):.6g} "
-                f"{int(top_k)} {eff_seed} {stops_csv} {prompt_csv}\n"
-            )
-        else:
-            req_line = f"GEN {use_mode} {max_new} {stops_csv} {prompt_csv}\n"
+        eff_seed = int(seed) if seed is not None else (int.from_bytes(os.urandom(8), "little") & ((1 << 63) - 1))
 
         with self.lock:
             if self.proc is None or self.proc.poll() is not None:
                 self.start()
             assert self.proc is not None and self.proc.stdin is not None and self.proc.stdout is not None
-            try:
-                for il in img_lines:
-                    self.proc.stdin.write(il)
-                self.proc.stdin.write(req_line)
-                self.proc.stdin.flush()
-            except BrokenPipeError:
-                self.start()
-                assert self.proc is not None and self.proc.stdin is not None and self.proc.stdout is not None
-                for il in img_lines:
-                    self.proc.stdin.write(il)
-                self.proc.stdin.write(req_line)
-                self.proc.stdin.flush()
+
+            cur_arr: Optional[array.array] = None
+            used_delta = False
+            req_line = ""
+            want_pen = (
+                self.sampling_enabled
+                and self.sample_penalties_supported
+                and (
+                    presence_penalty != 0.0
+                    or frequency_penalty != 0.0
+                    or repetition_penalty != 1.0
+                    or min_p != 0.0
+                )
+            )
+            if self.delta_prompt_supported and prompt_ids:
+                cur_arr = _prompt_to_i64_array(prompt_ids)
+                if self._last_prompt_arr is not None and len(self._last_prompt_arr) >= 64:
+                    lcp, crc = _lcp_and_crc32(self._last_prompt_arr, cur_arr)
+                    if lcp >= 64:
+                        suffix_csv = ",".join(str(x) for x in prompt_ids[lcp:]) if lcp < len(prompt_ids) else "-"
+                        if self.sampling_enabled:
+                            if want_pen:
+                                req_line = (
+                                    f"GEN_DSP {use_mode} {max_new} {float(temperature):.6g} {float(top_p):.6g} "
+                                    f"{int(top_k)} {eff_seed} {float(presence_penalty):.6g} {float(frequency_penalty):.6g} "
+                                    f"{float(repetition_penalty):.6g} {float(min_p):.6g} "
+                                    f"{stops_csv} {lcp} {crc:08x} {suffix_csv}\n"
+                                )
+                            else:
+                                req_line = (
+                                    f"GEN_DS {use_mode} {max_new} {float(temperature):.6g} {float(top_p):.6g} "
+                                    f"{int(top_k)} {eff_seed} {stops_csv} {lcp} {crc:08x} {suffix_csv}\n"
+                                )
+                        else:
+                            req_line = f"GEN_D {use_mode} {max_new} {stops_csv} {lcp} {crc:08x} {suffix_csv}\n"
+                        used_delta = True
+            if not used_delta:
+                req_line = self._format_full_req(
+                    use_mode, max_new, stops_csv, prompt_ids, temperature, top_p, top_k, eff_seed,
+                    presence_penalty=presence_penalty, frequency_penalty=frequency_penalty,
+                    repetition_penalty=repetition_penalty, min_p=min_p,
+                )
+
+            def _send(line_to_send: str, with_imgs: bool = True) -> None:
+                assert self.proc is not None and self.proc.stdin is not None
+                try:
+                    if with_imgs:
+                        for il in img_lines:
+                            self.proc.stdin.write(il)
+                    self.proc.stdin.write(line_to_send)
+                    self.proc.stdin.flush()
+                except BrokenPipeError:
+                    self.start()
+                    assert self.proc is not None and self.proc.stdin is not None
+                    if with_imgs:
+                        for il in img_lines:
+                            self.proc.stdin.write(il)
+                    full_line = self._format_full_req(
+                        use_mode, max_new, stops_csv, prompt_ids, temperature, top_p, top_k, eff_seed,
+                        presence_penalty=presence_penalty, frequency_penalty=frequency_penalty,
+                        repetition_penalty=repetition_penalty, min_p=min_p,
+                    )
+                    self.proc.stdin.write(full_line)
+                    self.proc.stdin.flush()
+
+            _send(req_line)
+            if cur_arr is not None and self.delta_prompt_supported:
+                self._last_prompt_arr = cur_arr
 
             finished = False
             try:
@@ -1144,6 +1323,7 @@ class EngineWorker:
                     if not line:
                         rc = self.proc.wait()
                         self.proc = None
+                        self._last_prompt_arr = None
                         finished = True
                         raise RuntimeError(f"Engine process crashed mid-generation (rc={rc})")
                     s = line.strip()
@@ -1164,8 +1344,21 @@ class EngineWorker:
                         yield ("done", stats)
                         return
                     elif s.startswith("ERR "):
+                        err_msg = s[4:]
+                        if used_delta and err_msg == "prefix_mismatch":
+                            # Engine rejected the delta prefix (e.g. restarted or diverged);
+                            # seamlessly retry once with the full prompt.
+                            used_delta = False
+                            full_line = self._format_full_req(
+                                use_mode, max_new, stops_csv, prompt_ids, temperature, top_p, top_k, eff_seed,
+                                presence_penalty=presence_penalty, frequency_penalty=frequency_penalty,
+                                repetition_penalty=repetition_penalty, min_p=min_p,
+                            )
+                            _send(full_line)
+                            continue
                         finished = True
-                        raise ValueError(s[4:])
+                        self._last_prompt_arr = None
+                        raise ValueError(err_msg)
             finally:
                 # If the client cancelled/disconnected mid-stream (Esc in OpenCode, Stop in the UI,
                 # closed tab, dropped Wi-Fi), tell the engine to stop NOW instead of burning the rest
@@ -1243,6 +1436,30 @@ def _sampling_values(body: Dict[str, Any]) -> Dict[str, Any]:
     sd = body.get("seed")
     if sd is not None and sd != "":
         out["seed"] = _req_int(sd, "seed", *_SEED_RANGE)
+    pp = body.get("presence_penalty")
+    if pp is not None:
+        fv = _req_number(pp, "presence_penalty")
+        if not -2.0 <= fv <= 2.0:
+            raise ValueError("presence_penalty must be between -2 and 2")
+        out["presence_penalty"] = fv
+    fp = body.get("frequency_penalty")
+    if fp is not None:
+        fv = _req_number(fp, "frequency_penalty")
+        if not -2.0 <= fv <= 2.0:
+            raise ValueError("frequency_penalty must be between -2 and 2")
+        out["frequency_penalty"] = fv
+    rp = body.get("repetition_penalty")
+    if rp is not None:
+        fv = _req_number(rp, "repetition_penalty")
+        if not (0.0 < fv <= 10.0):
+            raise ValueError("repetition_penalty must be > 0 and <= 10")
+        out["repetition_penalty"] = fv
+    mp = body.get("min_p")
+    if mp is not None:
+        fv = _req_number(mp, "min_p")
+        if not 0.0 <= fv <= 1.0:
+            raise ValueError("min_p must be between 0 and 1")
+        out["min_p"] = fv
     return out
 
 
@@ -1389,8 +1606,15 @@ class ServerContext:
         default_temp: Optional[float] = None,
         default_top_p: float = 0.95,
         default_top_k: int = 20,
+        default_presence_penalty: float = 0.0,
+        default_frequency_penalty: float = 0.0,
+        default_repetition_penalty: float = 1.0,
+        default_min_p: float = 0.0,
         thinking_budget: int = 0,
         thinking_budget_note: str = "",
+        thinking_loop_guard: bool = False,
+        thinking_loop_note: str = DEFAULT_THINK_LOOP_NOTE,
+        thinking_answer_reserve: int = 0,
     ):
         self.worker = worker
         self.tokenizer = tokenizer
@@ -1399,6 +1623,7 @@ class ServerContext:
         self.default_max_tokens = default_max_tokens
         self.backend_desc = backend_desc
         self.max_seq = max_seq
+        self.vision_enabled = False
         self.track = track
         self.api_key = api_key
         self._temp_explicit = default_temp is not None
@@ -1408,6 +1633,10 @@ class ServerContext:
             self.default_temp = 1.0 if getattr(worker, "sampling_enabled", False) else 0.0
         self.default_top_p = float(default_top_p)
         self.default_top_k = int(default_top_k)
+        self.default_presence_penalty = float(default_presence_penalty)
+        self.default_frequency_penalty = float(default_frequency_penalty)
+        self.default_repetition_penalty = float(default_repetition_penalty)
+        self.default_min_p = float(default_min_p)
 
         # Live telemetry state
         self.start_time = time.monotonic()
@@ -1442,9 +1671,14 @@ class ServerContext:
         # `<think>` + reasoning + `</think>` + content with nothing in between, so a forced close is the
         # optional note (as the last words of the reasoning) followed by `</think>` alone.
         self.thinking_budget = max(0, int(thinking_budget))
+        self.thinking_answer_reserve = max(0, int(thinking_answer_reserve))
         self.think_close_note_ids: List[int] = []
         if thinking_budget_note:
             self.think_close_note_ids = [int(x) for x in tokenizer.encode("\n\n" + thinking_budget_note, add_special_tokens=False)]
+        self.thinking_loop_guard = bool(thinking_loop_guard)
+        self.think_loop_note_ids: List[int] = []
+        if thinking_loop_note:
+            self.think_loop_note_ids = [int(x) for x in tokenizer.encode("\n\n" + thinking_loop_note, add_special_tokens=False)]
 
     def begin_request(self) -> None:
         with self._stats_lock:
@@ -1561,6 +1795,15 @@ class ServerContext:
             self._img_pad_id = pid
         return pid
 
+    def extract_sampling_penalties(self, body: Dict[str, Any]) -> Tuple[float, float, float, float]:
+        vals = _sampling_values(body)
+        return (
+            vals.get("presence_penalty", self.default_presence_penalty),
+            vals.get("frequency_penalty", self.default_frequency_penalty),
+            vals.get("repetition_penalty", self.default_repetition_penalty),
+            vals.get("min_p", self.default_min_p),
+        )
+
     def extract_thinking_budget(
         self,
         body: Dict[str, Any],
@@ -1608,52 +1851,97 @@ class ServerContext:
         top_k: int = 0,
         seed: Optional[int] = None,
         img_lines: Optional[List[str]] = None,
+        presence_penalty: float = 0.0,
+        frequency_penalty: float = 0.0,
+        repetition_penalty: float = 1.0,
+        min_p: float = 0.0,
+        starts_in_think: bool = False,
     ) -> Iterable[Tuple[str, Any]]:
-        """`worker.stream_tokens` for one reply; with a thinking budget, one event stream over up to two generations."""
-        if think_budget is None:
+        """`worker.stream_tokens` for one reply; with a thinking budget or loop guard, up to two generations."""
+        pen_kw: Dict[str, Any] = {}
+        if presence_penalty != 0.0 or frequency_penalty != 0.0 or repetition_penalty != 1.0 or min_p != 0.0:
+            pen_kw = {
+                "presence_penalty": presence_penalty,
+                "frequency_penalty": frequency_penalty,
+                "repetition_penalty": repetition_penalty,
+                "min_p": min_p,
+            }
+        use_loop_guard = self.thinking_loop_guard and starts_in_think
+        use_answer_reserve = (
+            starts_in_think
+            and think_budget is None
+            and self.thinking_answer_reserve > 0
+            and max_tokens > 64
+        )
+        if think_budget is None and not use_loop_guard and not use_answer_reserve:
             return self.worker.stream_tokens(
                 prompt_ids, max_tokens, self.stop_ids,
                 mode=mode, temperature=temperature, top_p=top_p, top_k=top_k, seed=seed, img_lines=img_lines,
+                **pen_kw,
             )
-        return self._stream_reply_budgeted(prompt_ids, max_tokens, think_budget, mode, temperature, top_p, top_k, seed, img_lines)
+        return self._stream_reply_budgeted(
+            prompt_ids, max_tokens, think_budget, mode, temperature, top_p, top_k, seed,
+            img_lines=img_lines, pen_kw=pen_kw,
+            loop_guard=use_loop_guard, answer_reserve=use_answer_reserve,
+        )
 
     def _stream_reply_budgeted(
         self,
         prompt_ids: List[int],
         max_tokens: int,
-        think_budget: Tuple[int, float],
+        think_budget: Optional[Tuple[int, float]],
         mode: Optional[str],
         temperature: float,
         top_p: float,
         top_k: int,
         seed: Optional[int],
-        img_lines: Optional[List[str]],
+        img_lines: Optional[List[str]] = None,
+        pen_kw: Optional[Dict[str, Any]] = None,
+        loop_guard: bool = False,
+        answer_reserve: bool = False,
     ) -> Iterable[Tuple[str, Any]]:
         """
-        Generate at most `budget` tokens first. If that ends inside the thinking block, close the block and
-        generate again over prompt + thinking + close (the engine reads the prompt a second time), so the reply
-        still ends in an answer or a tool call. At most one forced close per reply: a thinking block the model re-opens
-        afterwards runs until max_tokens. Yields the same events as `worker.stream_tokens`; the close tokens are
-        yielded like generated ones, so every caller sees one reply and counts its tokens once.
+        Generate at most `budget` tokens first (or watch for repeating loops inside `<think>` when
+        `loop_guard` is active). If that ends inside `<think>`, close the block and generate again
+        over prompt + thinking + close, so the reply still ends in an answer or a tool call.
+        At most one forced close per reply.
         """
-        budget, answer_temp = think_budget
-        # Room for the whole reply. Thinking never takes all of it: the answer keeps
+        if think_budget is not None:
+            budget, answer_temp = think_budget
+        else:
+            budget = 0
+            answer_temp = (
+                0.7 if (not self._temp_explicit and getattr(self.worker, "sampling_enabled", False) and temperature == 1.0)
+                else temperature
+            )
+        # Room for the whole reply. Thinking never takes all of it when budgeted: the answer keeps
         # THINK_BUDGET_MIN_ANSWER_TOKENS, or half the room when the room is smaller than twice that.
         room = min(max_tokens, max(1, self.max_seq - len(prompt_ids) - CONTEXT_MARGIN_TOKENS))
-        max_new = max(1, min(budget, max(room - THINK_BUDGET_MIN_ANSWER_TOKENS, room // 2)))
+        if budget > 0:
+            max_new = max(1, min(budget, max(room - THINK_BUDGET_MIN_ANSWER_TOKENS, room // 2)))
+        elif answer_reserve and room > 64:
+            reserve = min(self.thinking_answer_reserve, max(64, room // 3))
+            budget = max(1, room - reserve)
+            max_new = budget
+        else:
+            max_new = room
         written: List[int] = []  # Exactly the tokens yielded so far; the next generation's prompt ends with them
+        think_toks: List[int] = []
         phases: List[Tuple[int, Dict[str, Any]]] = []
         in_think = True
         in_tool = False
         stopped = False
         close_len = 0
         temp = temperature
+        extra_pen = pen_kw or {}
         while True:
             n_new = 0
+            loop_hit = False
             stats: Dict[str, Any] = {}
             gen = self.worker.stream_tokens(
                 prompt_ids + written if written else prompt_ids, max_new, self.stop_ids,
                 mode=mode, temperature=temp, top_p=top_p, top_k=top_k, seed=seed, img_lines=img_lines,
+                **extra_pen,
             )
             try:
                 for ev_type, payload in gen:
@@ -1675,24 +1963,33 @@ class ServerContext:
                             in_think = False
                         elif tid == self.id_tc_start:
                             in_tool = True
+                        elif in_think and loop_guard and not close_len:
+                            think_toks.append(tid)
                     n_new += len(keep)
                     written.extend(keep)
                     yield ("tokens", keep)
+                    if loop_guard and in_think and not close_len and not stopped:
+                        if detect_thinking_loop(think_toks) > 0:
+                            loop_hit = True
+                            break
             finally:
                 gen.close()  # Releases the engine lock (and drains a cancelled generation) before the next one
             phases.append((n_new, stats))
             left = room - len(written)
-            if stopped or n_new < max_new or left <= 0:
+            if stopped or left <= 0 or (not loop_hit and (budget <= 0 or n_new < max_new)):
                 break
             if in_think and not close_len and left > 1:
-                # Budget reached mid-thought, with room for a close and at least one token after it.
+                # Budget reached or thinking loop detected mid-thought, with room for a close + answer.
                 # Leave the note out when it would not leave the answer a token.
-                close_ids = (self.think_close_note_ids if left > len(self.think_close_note_ids) + 1 else []) + [self.id_think_end]
+                note_ids = self.think_loop_note_ids if loop_hit else self.think_close_note_ids
+                close_ids = (note_ids if left > len(note_ids) + 1 else []) + [self.id_think_end]
                 close_len = len(close_ids)
                 written.extend(close_ids)
                 yield ("tokens", close_ids)
                 in_think = False
                 temp = answer_temp
+            elif loop_hit:
+                break
             max_new = max(1, room - len(written))
         if len(phases) == 1:
             yield ("done", phases[0][1])
@@ -1769,11 +2066,13 @@ class ServerContext:
         encoded = self.tokenizer.apply_chat_template(norm_msgs, **kwargs)
         # Newer transformers may return BatchEncoding or dict with 'input_ids'
         if hasattr(encoded, "get") and "input_ids" in encoded:
-            ids = list(encoded["input_ids"])
+            ids = encoded["input_ids"]
         elif isinstance(encoded, dict) and "input_ids" in encoded:
-            ids = list(encoded["input_ids"])
+            ids = encoded["input_ids"]
         else:
-            ids = list(encoded)
+            ids = encoded
+        if isinstance(ids, list) and (not ids or type(ids[0]) is int):
+            return ids, starts_in_think
         return [int(x) for x in ids], starts_in_think
 
 
@@ -1799,16 +2098,79 @@ class LightweightQwen4Tokenizer:
             raise ValueError(msg)
         env.globals["raise_exception"] = _raise
         self._tpl = env.from_string(tpl_text)
+        # Incremental suffix BPE cache: <|im_end|> (STOP_TOKEN_IM_END) is a special added
+        # token so HF `tokenizers` splits strictly around it before BPE; reusing cached
+        # prefix IDs up to the deepest matching <|im_end|> boundary is 100% bit-exact.
+        self._im_end_id = self.convert_tokens_to_ids("<|im_end|>")
+        self._cache_lock = threading.Lock()
+        self._cache_rendered = ""
+        self._cache_ids: List[int] = []
+        self._cache_bounds: List[Tuple[int, int]] = []  # (char_end, tok_end) after <|im_end|>
 
     def convert_tokens_to_ids(self, tok_str: str) -> int:
         tid = self._tok.token_to_id(tok_str)
         return int(tid) if tid is not None else -1
 
     def encode(self, text: str, add_special_tokens: bool = False) -> List[int]:
-        return [int(x) for x in self._tok.encode(text, add_special_tokens=add_special_tokens).ids]
+        ids = self._tok.encode(text, add_special_tokens=add_special_tokens).ids
+        return ids if (isinstance(ids, list) and (not ids or type(ids[0]) is int)) else [int(x) for x in ids]
 
     def decode(self, ids: List[int], skip_special_tokens: bool = False) -> str:
         return self._tok.decode(ids, skip_special_tokens=skip_special_tokens)
+
+    def _encode_with_im_end_cache(self, rendered: str) -> List[int]:
+        im_end = self._im_end_id
+        with self._cache_lock:
+            prev_str = self._cache_rendered
+            prev_ids = self._cache_ids
+            prev_bounds = self._cache_bounds
+
+        if rendered == prev_str and prev_ids:
+            return list(prev_ids)
+
+        match_char = 0
+        match_tok = 0
+        kept_bounds: List[Tuple[int, int]] = []
+        if im_end >= 0 and prev_bounds:
+            rlen = len(rendered)
+            for idx in range(len(prev_bounds) - 1, -1, -1):
+                c_end, t_end = prev_bounds[idx]
+                if c_end <= rlen and rendered[c_end - 1] == prev_str[c_end - 1] and rendered[:c_end] == prev_str[:c_end]:
+                    match_char = c_end
+                    match_tok = t_end
+                    kept_bounds = prev_bounds[: idx + 1]
+                    break
+
+        if match_char > 0:
+            suffix = rendered[match_char:]
+            enc = self._tok.encode(suffix, add_special_tokens=False)
+            suf_ids = list(enc.ids)
+            full_ids = prev_ids[:match_tok] + suf_ids
+            new_bounds = list(kept_bounds)
+            offsets = getattr(enc, "offsets", None)
+            if im_end >= 0 and offsets and len(offsets) == len(suf_ids):
+                for i, tid in enumerate(suf_ids):
+                    if tid == im_end:
+                        off_end = offsets[i][1]
+                        if off_end > 0:
+                            new_bounds.append((match_char + off_end, match_tok + i + 1))
+        else:
+            enc = self._tok.encode(rendered, add_special_tokens=False)
+            full_ids = list(enc.ids)
+            new_bounds = []
+            offsets = getattr(enc, "offsets", None)
+            if im_end >= 0 and offsets and len(offsets) == len(full_ids):
+                for i, tid in enumerate(full_ids):
+                    if tid == im_end:
+                        off_end = offsets[i][1]
+                        if off_end > 0:
+                            new_bounds.append((off_end, i + 1))
+
+        with self._cache_lock:
+            self._cache_rendered = rendered
+            self._cache_ids = full_ids
+            self._cache_bounds = new_bounds
+        return list(full_ids)
 
     def apply_chat_template(
         self,
@@ -1833,7 +2195,7 @@ class LightweightQwen4Tokenizer:
         rendered = self._tpl.render(**tpl_kwargs)
         if not tokenize:
             return rendered
-        return self._tok.encode(rendered, add_special_tokens=False).ids
+        return self._encode_with_im_end_cache(rendered)
 
 
 def load_qwen4_tokenizer(tok_dir: Path) -> Any:
@@ -2035,8 +2397,22 @@ def is_loopback_ip(value: str) -> bool:
 def make_handler(ctx: ServerContext):
     model_ids = tuple(dict.fromkeys((ctx.model_id, LEGACY_MODEL_ID)))
 
+    def _extra_reply_kw(body: Dict[str, Any], starts_in_think: bool) -> Dict[str, Any]:
+        kw: Dict[str, Any] = {}
+        if isinstance(ctx, ServerContext):
+            pres, freq, rep, min_p = ctx.extract_sampling_penalties(body)
+            if pres != 0.0 or freq != 0.0 or rep != 1.0 or min_p != 0.0:
+                kw["presence_penalty"] = pres
+                kw["frequency_penalty"] = freq
+                kw["repetition_penalty"] = rep
+                kw["min_p"] = min_p
+            if ctx.thinking_loop_guard and starts_in_think:
+                kw["starts_in_think"] = True
+        return kw
+
     class OpenAIHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True  # avoid up to 40 ms TCP Delayed-ACK stall on streaming SSE chunks
 
         def log_message(self, fmt: str, *args: Any) -> None:
             sys.stderr.write(f"[http] {self.address_string()} - {fmt % args}\n")
@@ -2127,6 +2503,11 @@ def make_handler(ctx: ServerContext):
             return bool(ctx.api_key.strip() and (
                 hmac.compare_digest(auth.encode(), f"Bearer {ctx.api_key}".encode()) or
                 hmac.compare_digest(xkey.encode(), ctx.api_key.encode())))
+
+        def _has_valid_key(self) -> bool:
+            auth = self.headers.get("Authorization", "")
+            xkey = self.headers.get("x-api-key", "")
+            return bool(ctx.api_key.strip() and (auth == f"Bearer {ctx.api_key}" or xkey == ctx.api_key))
 
         def _check_auth(self) -> bool:
             origin = (self.headers.get("Origin") or "").strip()
@@ -2224,7 +2605,7 @@ def make_handler(ctx: ServerContext):
                 return
             try:
                 clen = self._content_length() or 0
-                if clen > SHOW_MAX_BODY_BYTES:
+                if clen < 0 or clen > SHOW_MAX_BODY_BYTES:
                     self.close_connection = True
                     raise ValueError("body too large")
                 body = json.loads(self.rfile.read(clen).decode("utf-8"))
@@ -2554,6 +2935,7 @@ def make_handler(ctx: ServerContext):
             sampling = ctx.extract_sampling(body, starts_in_think=starts_in_think)
             think_budget = ctx.extract_thinking_budget(body, starts_in_think)
             req_mode = ctx.extract_mode(body)
+            extra_kw = _extra_reply_kw(body, starts_in_think)
             if stream:
                 self._handle_stream(
                     req_id, created, model_name, prompt_ids, prompt_tok_count,
@@ -2562,6 +2944,7 @@ def make_handler(ctx: ServerContext):
                     req_mode=req_mode,
                     img_lines=lines,
                     think_budget=think_budget,
+                    extra_reply_kw=extra_kw,
                 )
             else:
                 self._handle_non_stream(
@@ -2571,6 +2954,7 @@ def make_handler(ctx: ServerContext):
                     req_mode=req_mode,
                     img_lines=lines,
                     think_budget=think_budget,
+                    extra_reply_kw=extra_kw,
                 )
 
         def _handle_search(self) -> None:
@@ -2670,6 +3054,7 @@ def make_handler(ctx: ServerContext):
             s_temp, s_top_p, s_top_k, s_seed = ctx.extract_sampling(body, starts_in_think=starts_in_think)
             think_budget = ctx.extract_thinking_budget(body, starts_in_think)
             req_mode = ctx.extract_mode(body)
+            extra_kw = _extra_reply_kw(body, starts_in_think)
 
             stop_filter_sync = StopSequenceFilter(stop_seqs)
             if not stream:
@@ -2694,6 +3079,7 @@ def make_handler(ctx: ServerContext):
                         gen = ctx.stream_reply(
                             prompt_ids, max_tokens, think_budget,
                             mode=req_mode, temperature=s_temp, top_p=s_top_p, top_k=s_top_k, seed=s_seed,
+                            **extra_kw,
                         )
                         for ev_type, payload in gen:
                             if ev_type == "done":
@@ -2890,6 +3276,7 @@ def make_handler(ctx: ServerContext):
                 gen = ctx.stream_reply(
                     prompt_ids, max_tokens, think_budget,
                     mode=req_mode, temperature=s_temp, top_p=s_top_p, top_k=s_top_k, seed=s_seed,
+                    **extra_kw,
                 )
                 for ev_type, payload in gen:
                     if ev_type == "done":
@@ -3080,6 +3467,7 @@ def make_handler(ctx: ServerContext):
             s_temp, s_top_p, s_top_k, s_seed = ctx.extract_sampling(body, starts_in_think=starts_in_think)
             think_budget = ctx.extract_thinking_budget(body, starts_in_think)
             req_mode = ctx.extract_mode(body)
+            extra_kw = _extra_reply_kw(body, starts_in_think)
 
             stop_id = None
             tool_parse_failed = 0
@@ -3119,18 +3507,20 @@ def make_handler(ctx: ServerContext):
                 )
 
             if not stream:
+                in_think = starts_in_think; in_tool = False
                 # Ordered segments so non-stream output preserves the same
                 # text/tool interleaving the SSE path emits.
                 segments: List[Tuple[str, List[int]]] = []
                 cur_tool: List[int] = []
-                tool_items: List[Dict[str, Any]] = []
-                out_text = ""
+                stats: Dict[str, Any] = {"completion_tokens": 0, "prefill_tps": 0.0, "decode_tps": 0.0, "avg_accept": 1.0}
+                ended = False
                 ctx.begin_request()
                 try:
                     try:
                         for ev_type, payload in ctx.stream_reply(
                             prompt_ids, max_tokens, think_budget,
                             mode=req_mode, temperature=s_temp, top_p=s_top_p, top_k=s_top_k, seed=s_seed,
+                            **extra_kw,
                         ):
                             if ev_type == "done":
                                 stats = payload; break
@@ -3162,6 +3552,7 @@ def make_handler(ctx: ServerContext):
                         segments.append(("tool", list(cur_tool)))
                     # Mirror SSE: one message item placed where first text
                     # appeared; function calls keep their relative order.
+                    tool_items: List[Dict[str, Any]] = []
                     text_parts: List[str] = []
                     msg_index: Optional[int] = None
                     for kind, seg_ids in segments:
@@ -3249,6 +3640,7 @@ def make_handler(ctx: ServerContext):
                 for ev_type, payload in ctx.stream_reply(
                     prompt_ids, max_tokens, think_budget,
                     mode=req_mode, temperature=s_temp, top_p=s_top_p, top_k=s_top_k, seed=s_seed,
+                    **extra_kw,
                 ):
                     if ev_type == "done":
                         stats = payload; break
@@ -3358,6 +3750,7 @@ def make_handler(ctx: ServerContext):
             req_mode: Optional[str] = None,
             img_lines: Optional[List[str]] = None,
             think_budget: Optional[Tuple[int, float]] = None,
+            extra_reply_kw: Optional[Dict[str, Any]] = None,
         ) -> None:
             self.send_response(200)
             self._send_cors()
@@ -3422,7 +3815,7 @@ def make_handler(ctx: ServerContext):
                 gen = ctx.stream_reply(
                     prompt_ids, max_tokens, think_budget,
                     mode=req_mode, temperature=s_temp, top_p=s_top_p, top_k=s_top_k, seed=s_seed,
-                    img_lines=img_lines,
+                    img_lines=img_lines, **(extra_reply_kw or {}),
                 )
                 for ev_type, payload in gen:
                     if ev_type == "done":
@@ -3611,6 +4004,7 @@ def make_handler(ctx: ServerContext):
             req_mode: Optional[str] = None,
             img_lines: Optional[List[str]] = None,
             think_budget: Optional[Tuple[int, float]] = None,
+            extra_reply_kw: Optional[Dict[str, Any]] = None,
         ) -> None:
             in_think = starts_in_think
             in_tool = False
@@ -3644,7 +4038,7 @@ def make_handler(ctx: ServerContext):
                     gen = ctx.stream_reply(
                         prompt_ids, max_tokens, think_budget,
                         mode=req_mode, temperature=s_temp, top_p=s_top_p, top_k=s_top_k, seed=s_seed,
-                        img_lines=img_lines,
+                        img_lines=img_lines, **(extra_reply_kw or {}),
                     )
                     for ev_type, payload in gen:
                         if ev_type == "done":
@@ -3810,8 +4204,15 @@ def main() -> None:
     ap.add_argument("--default-temp", type=float, default=None, help="Override default sampling temperature when omitted by client (default: Qwen4 official 1.0 thinking / 0.7 non-thinking)")
     ap.add_argument("--default-top-p", type=float, default=0.95, help="Default top_p when omitted by client (Qwen4 official: 0.95)")
     ap.add_argument("--default-top-k", type=int, default=20, help="Default top_k when omitted by client (Qwen4 official: 20)")
+    ap.add_argument("--default-presence-penalty", type=float, default=0.0, help="Default presence_penalty when omitted by client (-2..2; Qwen4 thinking-loop anti-repeat: 1.5)")
+    ap.add_argument("--default-frequency-penalty", type=float, default=0.0, help="Default frequency_penalty when omitted by client (-2..2)")
+    ap.add_argument("--default-repetition-penalty", type=float, default=1.0, help="Default repetition_penalty when omitted by client (>0, 1.0=off)")
+    ap.add_argument("--default-min-p", type=float, default=0.0, help="Default min_p when omitted by client (0..1, 0=off)")
     ap.add_argument("--thinking-budget", type=int, default=0, help="Thinking tokens allowed per reply before the server closes the thinking block and lets the model answer (default: 0 = off; a request can set its own with `thinking_budget`)")
+    ap.add_argument("--thinking-answer-reserve", type=int, default=512, help="Tokens reserved for the visible final answer when thinking is active without an explicit thinking_budget (prevents empty answers under tight max_tokens; 0 = off, default: 512)")
     ap.add_argument("--thinking-budget-note", default=DEFAULT_THINK_BUDGET_NOTE, help="Sentence written at the end of thinking that the budget cuts short ('' = none)")
+    ap.add_argument("--no-thinking-loop-guard", action="store_true", help="Disable automatic detection/closure of degenerate repeating loops inside <think>")
+    ap.add_argument("--prefix-cache-slots", type=int, default=-1, help="Hybrid prefix-cache checkpoint slots in pinned RAM (~72 MiB/slot; default: -1 = auto 4 slots when engine supports it, 0 = off)")
     ap.add_argument("--engine-cmd", default=None, help="Advanced: override exact engine command (must support --serve-stdin protocol)")
     ap.add_argument("--kv-stream", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--kv-stream-slots", type=int, default=None, help=argparse.SUPPRESS)
@@ -3823,6 +4224,17 @@ def main() -> None:
         ap.error("--kv-resident cannot be combined with --engine-cmd; put '--kv int8 --kv-resident N' inside --engine-cmd instead")
     global MMPROJ_PATH
     MMPROJ_PATH = args.mmproj
+
+    # Reject unsupported --iq-model combinations before any host/tokenizer/engine work.
+    if args.iq_model is not None:
+        if args.engine_cmd:
+            ap.error("--iq-model cannot be combined with --engine-cmd (pick one backend)")
+        if (args.fp4 or args.fp6):
+            ap.error("--iq-model is a CUDA IQ override; --fp4/--fp6 only apply to the Blackwell NVFP4 backend")
+        try:
+            args.iq_model = validate_iq_model(args.iq_model, args.track)
+        except (ValueError, FileNotFoundError) as e:
+            ap.error(str(e))
 
     # Reject unsupported --iq-model combinations before any host/tokenizer/engine work.
     if args.iq_model is not None:
@@ -3957,6 +4369,22 @@ def main() -> None:
     else:
         sampling_enabled = False
 
+    bin_has_pc = binary_supports_prefix_cache(cmd[0]) if cmd else False
+    pc_already_set = ("--prefix-cache-slots" in cmd) or ("--no-prefix-cache" in cmd)
+    eff_pc_slots = 0
+    if not pc_already_set and bin_has_pc:
+        if args.prefix_cache_slots > 0:
+            eff_pc_slots = args.prefix_cache_slots
+            cmd.extend(["--prefix-cache-slots", str(eff_pc_slots)])
+        elif args.prefix_cache_slots < 0:
+            eff_pc_slots = 4
+            cmd.extend(["--prefix-cache-slots", str(eff_pc_slots)])
+    elif "--prefix-cache-slots" in cmd:
+        try:
+            eff_pc_slots = int(cmd[cmd.index("--prefix-cache-slots") + 1])
+        except Exception:
+            eff_pc_slots = 0
+
     try:
         worker = EngineWorker(cmd, default_mode=args.mode, sampling_enabled=sampling_enabled)
     except Exception:
@@ -3976,8 +4404,14 @@ def main() -> None:
         default_temp=args.default_temp,
         default_top_p=args.default_top_p,
         default_top_k=args.default_top_k,
+        default_presence_penalty=args.default_presence_penalty,
+        default_frequency_penalty=args.default_frequency_penalty,
+        default_repetition_penalty=args.default_repetition_penalty,
+        default_min_p=args.default_min_p,
         thinking_budget=args.thinking_budget,
         thinking_budget_note=args.thinking_budget_note,
+        thinking_loop_guard=(not args.no_thinking_loop_guard),
+        thinking_answer_reserve=args.thinking_answer_reserve,
     )
     httpd.RequestHandlerClass = make_handler(ctx)
     # vision capability: the engine was launched with an mmproj (image encoder)
@@ -4010,7 +4444,9 @@ def main() -> None:
         f"  Backend  : {backend_desc}\n"
         f"  Context  : {eff_max_seq:,} tok · Mode: {args.mode} · reasoning={args.reasoning_effort}\n"
         f"  Sampling : {samp_desc}\n"
-        + (f"  Thinking : budget {ctx.thinking_budget:,} tok per reply, then a forced close\n" if ctx.thinking_budget > 0 else ""),
+        + (f"  Cache    : HybridPrefixCache ({eff_pc_slots} slots)\n" if eff_pc_slots > 0 else "")
+        + (f"  Thinking : budget {ctx.thinking_budget:,} tok per reply, then a forced close\n" if ctx.thinking_budget > 0 else "")
+        + ("  Guard    : Thinking-loop guard ON (auto-closes degenerate <think> cycles)\n" if ctx.thinking_loop_guard else ""),
         flush=True,
     )
     if args.open:
