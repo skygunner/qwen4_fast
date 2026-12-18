@@ -3786,8 +3786,8 @@ struct Qwen4IQEngine {
         if (hybrid_offload) {
             memset(h_pf_prompt_hits, 0, sizeof(h_pf_prompt_hits));
         }
-        // PR #8/#6: checkpoint at the last boundary this loop reaches anyway, so chunk boundaries stay
-        // identical with cache on/off and on resume; DFlash window is anchored to it for independence from N.
+        // Save only real chunk-aligned checkpoints. A shorter final batch may
+        // also need a compute boundary for the draft window, without saving it.
         const int ckpt_target = cache_save ? (((N - 1) / pf_chunk) * pf_chunk) : 0;
         // Keep the earlier checkpoint for equal repeats and edits while saving the aligned end.
         const int end_target = (cache_save && vis_recs.empty() && N % pf_chunk == 0 &&
@@ -3814,7 +3814,11 @@ struct Qwen4IQEngine {
         }
         // Keep a 1..64 row tail on the small-batch path. PLE lookahead must
         // predict exactly the same row count as the next forward pass.
-        const auto batch_size = [this, N](int p) {
+        const int tail = N % 8192 - 4096;
+        const int draft_boundary = cache_save && has_dflash && pf_chunk == 8192 &&
+            tail > 0 && tail < DF_SLIDING_WIN ? N - tail : 0;
+        const auto batch_size = [this, N, draft_boundary](int p) {
+            if (p < draft_boundary) return std::min(pf_chunk, draft_boundary - p);
             const int remaining = N - p;
             if (pf_chunk == 8192 && remaining > 4096 && remaining <= 4096 + 64) return 4096;
             return std::min(pf_chunk, remaining);
@@ -3882,8 +3886,12 @@ struct Qwen4IQEngine {
             if (B >= 2) { h_ple_prev_cpu[0] = ids[p + B - 2]; h_ple_prev_cpu[1] = ids[p + B - 1]; }
             else        { h_ple_prev_cpu[0] = h_ple_prev_cpu[1]; h_ple_prev_cpu[1] = ids[p]; }
             if (hybrid_offload && B <= 8) CUDA_CHECK(cudaStreamSynchronize(stream));
-            // Window follows the next chunk-aligned checkpoint target (or N after both).
-            int df_win_start = std::max(0, (p < pre_target ? pre_target : (p < ckpt_target ? ckpt_target : N)) - DF_SLIDING_WIN);
+            // A cached 4096-row pass ends its draft window at the midpoint
+            // even when the final tail overwrites only part of that window.
+            const int df_target = p < pre_target ? pre_target :
+                                  p < ckpt_target ? ckpt_target :
+                                  p < draft_boundary ? draft_boundary : N;
+            const int df_win_start = std::max(0, df_target - DF_SLIDING_WIN);
             if (has_dflash && p + B > df_win_start) {
                 // PR #8/#6: commit chunk tail in place via tap_row0 (overlapping D2D copy was unsafe);
                 // cap at DF_SLIDING_WIN so each chunk commits its own window tail only.
