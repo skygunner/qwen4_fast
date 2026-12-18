@@ -5064,8 +5064,16 @@ int main(int argc, char** argv) {
                 const bool two = (cmd == "IMG2");
                 int iw = 0, ih = 0, ipad = 0, inx = 0, iny = 0, ip0 = 0;
                 std::string b64, b64b;
-                if (!(iss >> iw >> ih >> ipad >> inx >> iny >> ip0 >> b64)) { printf("ERR bad_image\n"); fflush(stdout); continue; }
-                if (two && !(iss >> b64b)) { printf("ERR bad_image2\n"); fflush(stdout); continue; }
+                if (!parse_i32_tok(iw) || !parse_i32_tok(ih) || !parse_i32_tok(ipad) ||
+                    !parse_i32_tok(inx) || !parse_i32_tok(iny) || !parse_i32_tok(ip0)) { printf("ERR bad_image\n"); fflush(stdout); continue; }
+                auto b64_tok = next_tok();
+                if (b64_tok.second == 0) { printf("ERR bad_image\n"); fflush(stdout); continue; }
+                b64.assign(b64_tok.first, b64_tok.second);
+                if (two) {
+                    auto b64b_tok = next_tok();
+                    if (b64b_tok.second == 0) { printf("ERR bad_image2\n"); fflush(stdout); continue; }
+                    b64b.assign(b64b_tok.first, b64b_tok.second);
+                }
                 if (iw % 32 || ih % 32 || iw <= 0 || ih <= 0 || (long long)iw * ih > 1024LL * 1024LL) {
                     printf("ERR bad_image_size %d %d\n", iw, ih); fflush(stdout); continue;
                 }

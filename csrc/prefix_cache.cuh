@@ -72,6 +72,30 @@ static inline std::vector<int64_t> parse_i64_csv_fast(const std::string& s) {
     return parse_i64_csv_fast(s.data(), s.size());
 }
 
+// Strict zero-copy CSV parser for serve-stdin token lists. Unlike the fast
+// parser above it rejects malformed or out-of-vocabulary items instead of
+// silently dropping them. Empty items are skipped (matching fast parser).
+static inline bool parse_i64_csv_strict(const char* p, size_t len, std::vector<int64_t>& out) {
+    out.clear();
+    if (!p && len) return false;
+    const char* cur = p;
+    const char* end = p + len;
+    while (cur < end) {
+        while (cur < end && (*cur == ',' || *cur == ' ' || *cur == '\t' || *cur == '\r')) ++cur;
+        if (cur >= end) break;
+        const char* tok_end = cur;
+        while (tok_end < end && *tok_end != ',') ++tok_end;
+        const char* item_end = tok_end;
+        while (item_end > cur && (item_end[-1] == ' ' || item_end[-1] == '\t' || item_end[-1] == '\r')) --item_end;
+        int64_t val = 0;
+        auto res = std::from_chars(cur, item_end, val);
+        if (res.ec != std::errc{} || res.ptr != item_end || val < 0 || val >= VOCAB_SIZE) return false;
+        out.push_back(val);
+        cur = (tok_end < end) ? (tok_end + 1) : end;
+    }
+    return true;
+}
+
 // Standard IEEE 802.3 CRC32 over little-endian int64_t token bytes (matches Python zlib.crc32(array('q', ids))).
 static inline uint32_t crc32_i64_prefix(const int64_t* ids, size_t n) {
     static uint32_t table[256];
@@ -281,7 +305,7 @@ struct HybridPrefixCacheT {
         __nv_bfloat16* const* d_df_v_cache,
         bool has_dflash,
         cudaStream_t stream,
-        const std::vector<VisRec>& live_recs
+        const std::vector<VisRec>& live_recs = {}
     ) {
         if (!enabled || pos <= 0 || (pos & 63) != 0) return;
         int idx = choose_victim_slot(pos);
