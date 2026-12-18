@@ -1203,7 +1203,7 @@ struct VisionTower {
         std::vector<float> h(n);
         cudaMemcpyAsync(h.data(), buf, n * 4, cudaMemcpyDeviceToHost, s);
         cudaStreamSynchronize(s);
-        std::string path = std::string("D:/WorkSpace/q4_vision/dbg_") + tag + ".bin";
+        std::string path = std::string("dbg_") + tag + ".bin";
         FILE* fo = fopen(path.c_str(), "wb");
         if (fo) { fwrite(h.data(), 1, n * 4, fo); fclose(fo); }
         printf("[dbgdump] %s -> %s\n", tag, path.c_str());
@@ -1213,7 +1213,7 @@ struct VisionTower {
         std::vector<uint8_t> h(bytes);
         cudaMemcpyAsync(h.data(), buf, bytes, cudaMemcpyDeviceToHost, s);
         cudaStreamSynchronize(s);
-        std::string path = std::string("D:/WorkSpace/q4_vision/dbg_") + tag + ".bin";
+        std::string path = std::string("dbg_") + tag + ".bin";
         FILE* fo = fopen(path.c_str(), "wb");
         if (fo) { fwrite(h.data(), 1, bytes, fo); fclose(fo); }
         printf("[dbgdump] %s -> %s (%zu bytes)\n", tag, path.c_str(), bytes);

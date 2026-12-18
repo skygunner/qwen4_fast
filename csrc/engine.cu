@@ -44,6 +44,8 @@
 #endif
 
 #include "model_format.hpp"
+#include "cli_prompts.hpp"
+static_assert(q4::VOCAB_SIZE == q4iq::VOCAB_SIZE);
 #include "kernels_gemm.cuh"
 #include "kernels_ops.cuh"
 #include "kernels_dflash2.cuh"
@@ -3391,6 +3393,9 @@ struct Qwen4Engine {
         bool capture_aux, bool save_backup, bool run_lm_head,
         bool sparse_qsa = true
     ) {
+        // The PLE and GDN decode kernels reserve eight rows of shared storage.
+        static_assert(B_T <= 8);
+        if (B < 1 || B > B_T) { fprintf(stderr, "Invalid decode batch %d\n", B); std::exit(1); }
         // 0. Embed + widen to 4 streams
         k_embed_and_widen<<<dim3(B, 8), 256, 0, stream>>>(
             d_tokens, embed_tokens, d_hyper, nullptr, nullptr
@@ -3858,6 +3863,7 @@ struct Qwen4Engine {
     // 30 GDN conv/recurrent states + 10 QSA KV/indexer states along accepted tree path d_commit_path[0..acc_len-1]
     // on stream_aux, 100% overlapped behind DFlash2 drafting (ZERO backup buffers, ZERO visible latency)!
     void rollback_states_device_only(int acc_len, cudaStream_t rb_stream = nullptr, bool do_qsa_idx = true) {
+        if (acc_len < 1 || acc_len > 8) { fprintf(stderr, "Invalid commit length %d\n", acc_len); std::exit(1); }
         if (!rb_stream) rb_stream = stream;
         // 1. Advance PLE conv state in-place along accepted path (skip hyper_io write!)
         k_ple_dilated_conv_add<<<HC_DIM / 256, 256, 0, rb_stream>>>(
@@ -5561,6 +5567,7 @@ int main(int argc, char** argv) {
     std::string dflash_q4b = "/root/models/dflash2.q4b";
     std::string raw_dir    = "/root/models/qwen4_nvfp4";
     std::string mode         = "both";
+    bool ids_given = false, list_given = false;
     std::string ids_str      = "9707,1879"; // default "Hello world"
     std::string ids_list     = "";          // optional semicolon-separated list of prompts (single model load!)
     std::string prompts_file = "";          // optional newline-separated comma-delimited prompt token IDs file!
@@ -5618,8 +5625,8 @@ int main(int argc, char** argv) {
         else if (a == "--dflash" && i + 1 < argc) dflash_q4b = argv[++i];
         else if (a == "--ple-dir" && i + 1 < argc) raw_dir = argv[++i];
         else if (a == "--mode" && i + 1 < argc) mode = argv[++i];
-        else if (a == "--ids" && i + 1 < argc) ids_str = argv[++i];
-        else if (a == "--ids-list" && i + 1 < argc) ids_list = argv[++i];
+        else if (a == "--ids" && i + 1 < argc) { ids_given = true; ids_str = argv[++i]; }
+        else if (a == "--ids-list" && i + 1 < argc) { list_given = true; ids_list = argv[++i]; }
         else if (a == "--prompts-file" && i + 1 < argc) prompts_file = argv[++i];
         else if (a == "--stop-ids" && i + 1 < argc) stop_ids_str = argv[++i];
         else if (a == "--max-new" && i + 1 < argc) max_new = atoi(argv[++i]);
@@ -5674,7 +5681,7 @@ int main(int argc, char** argv) {
         else if (a == "--no-pf-lazy") pf_lazy_margin = 1e9f;
         else if (a == "--no-w21") { w21_hc_nofence = false; w21_fused_nvfp4 = false; w21_router_nofence = false; w21_340cta = false; w21_1stream = false; w21_qsa_fp8tc = false; w21_pf_v2 = false; }
         else if (a == "--quiet") quiet = true;
-        else if (a == "--df-vocab" && i + 1 < argc) df_vocab = atoi(argv[++i]);
+        else if (a == "--df-vocab") { if (!parse_df_vocab(i + 1 < argc ? argv[++i] : "", df_vocab)) return 1; }
         else if (a == "--tree-temp" && i + 1 < argc) tree_temp = (float)atof(argv[++i]);
         else if (a == "--tree-temp-sample" && i + 1 < argc) tree_temp_sample = (float)atof(argv[++i]);
         else if (a == "--tree-decay" && i + 1 < argc) tree_decay = (float)atof(argv[++i]);
@@ -5696,34 +5703,12 @@ int main(int argc, char** argv) {
         else if (a == "--seed" && i + 1 < argc) sample_cfg.seed = (uint64_t)std::strtoull(argv[++i], nullptr, 10);
     }
 
-    auto parse_ids = [](const std::string& s) {
-        std::vector<int64_t> out;
-        std::stringstream ss(s);
-        std::string tok;
-        while (std::getline(ss, tok, ',')) {
-            if (!tok.empty()) out.push_back(std::stoll(tok));
-        }
-        return out;
-    };
-
     std::vector<std::vector<int64_t>> prompts;
-    if (!prompts_file.empty()) {
-        std::ifstream fin(prompts_file);
-        if (!fin) { perror(("open " + prompts_file).c_str()); return 1; }
-        std::string line;
-        while (std::getline(fin, line)) {
-            if (!line.empty() && line.back() == '\r') line.pop_back();
-            if (!line.empty()) prompts.push_back(parse_ids(line));
-        }
-    } else if (!ids_list.empty()) {
-        std::stringstream ss(ids_list);
-        std::string part;
-        while (std::getline(ss, part, ';')) {
-            if (!part.empty()) prompts.push_back(parse_ids(part));
-        }
-    } else {
-        prompts.push_back(parse_ids(ids_str));
-    }
+    std::string source;
+    std::vector<int64_t> extra_stops;
+    if (!load_cli_prompts(prompts_file, ids_list, ids_str, true, list_given, ids_given, prompts, source) ||
+        !validate_cli_prompts(prompts, max_seq, prompts_file.empty() ? source : "--prompts-file") ||
+        !parse_token_ids(stop_ids_str, extra_stops)) return 1;
 
     Qwen4Engine eng;
     eng.dflash_use_fp8   = !df_bf16;
@@ -5768,7 +5753,7 @@ int main(int argc, char** argv) {
     eng.enable_sampling  = allow_sampling;
     eng.sample_cfg       = sample_cfg;
     if (!stop_ids_str.empty()) {
-        for (int64_t sid : parse_ids(stop_ids_str)) eng.stop_ids.insert(sid);
+        for (int64_t sid : extra_stops) eng.stop_ids.insert(sid);
     }
     eng.init(target_q4b, dflash_q4b, raw_dir);
 
@@ -5841,7 +5826,13 @@ int main(int argc, char** argv) {
                 fflush(stdout);
                 continue;
             }
-            auto req_prompt = parse_ids(req_ids);
+            std::vector<int64_t> req_prompt, stops;
+            if (!parse_token_ids(req_ids, req_prompt) ||
+                (req_stops != "-" && !parse_token_ids(req_stops, stops))) {
+                printf("ERR bad_request\n");
+                fflush(stdout);
+                continue;
+            }
             if (req_prompt.empty()) {
                 printf("ERR empty_prompt\n");
                 fflush(stdout);
@@ -5859,7 +5850,7 @@ int main(int argc, char** argv) {
                 eng.stop_ids = default_stops;
             } else {
                 eng.stop_ids.clear();
-                for (int64_t sid : parse_ids(req_stops)) eng.stop_ids.insert(sid);
+                for (int64_t sid : stops) eng.stop_ids.insert(sid);
             }
             double tps = 0.0, al = 1.0;
             std::vector<int64_t> out;

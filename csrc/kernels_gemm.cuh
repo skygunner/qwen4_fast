@@ -467,7 +467,8 @@ __global__ void k_nvfp4_moe_gate_up_silu(
 
     // Load token indices for this expert into registers
     int tids[8];
-    const int n_tok = min(cnt, 8);
+    if (cnt > 8) __trap(); // This legacy kernel only has eight accumulators.
+    const int n_tok = cnt;
     #pragma unroll
     for (int m = 0; m < 8; ++m) {
         tids[m] = (m < n_tok) ? wl->tok_idx[slot * MAX_TOKS_PER_EXPERT + m] : 0;
@@ -546,7 +547,6 @@ __global__ void k_nvfp4_moe_gate_up_silu(
         }
     }
 
-    // Handle cnt > 8 rare edge case cleanly if B > 8 (fallback loop)
     for (int m = 0; m < n_tok; ++m) {
         float g = warp_reduce_sum(acc_g[m]);
         float u = warp_reduce_sum(acc_u[m]);
@@ -581,7 +581,8 @@ __global__ void k_nvfp4_moe_down_scatter(
     if (row >= HIDDEN_SIZE) return;
 
     const int eid = wl->expert_id[slot];
-    const int cnt = min(wl->tok_count[slot], 8);
+    const int cnt = wl->tok_count[slot];
+    if (cnt > 8) __trap();
     const float s2 = dn_s2[eid];
 
     const uint8_t* w_row = dn_w + ((size_t)eid * HIDDEN_SIZE + row) * 256;

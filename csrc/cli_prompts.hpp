@@ -1,5 +1,5 @@
 #pragma once
-// Shared direct-CLI prompt parsing/validation for engine_iq.cu and
+// Shared token parsing and prompt validation for CUDA engines and
 // metal/engine_metal.mm. Self-contained: relies only on model_format_iq.hpp
 // (q4iq::VOCAB_SIZE) and the C++17 standard library.
 #include <charconv>
@@ -12,6 +12,16 @@
 #include <vector>
 
 #include "model_format_iq.hpp"
+
+static inline bool parse_df_vocab(const std::string& s, int& value) {
+    auto end = s.data() + s.size();
+    auto result = std::from_chars(s.data(), end, value);
+    if (result.ec != std::errc{} || result.ptr != end || value < 1 || value > q4iq::VOCAB_SIZE) {
+        std::fprintf(stderr, "ERROR: --df-vocab expected 1..%d\n", q4iq::VOCAB_SIZE);
+        return false;
+    }
+    return true;
+}
 
 // Strict CSV for direct-CLI token lists: std::stoll alone would silently
 // accept "12x" as 12 and throw (abort) on "x" / overflow. Surrounding
@@ -35,6 +45,17 @@ static inline bool parse_i64_csv_strict(const std::string& s, std::vector<int64_
             return false;
         }
         out.push_back(value);
+    }
+    return true;
+}
+
+static inline bool parse_token_ids(const std::string& s, std::vector<int64_t>& out) {
+    if (!parse_i64_csv_strict(s, out)) return false;
+    for (int64_t id : out) {
+        if (id < 0 || id >= q4iq::VOCAB_SIZE) {
+            std::fprintf(stderr, "ERROR: token id %lld outside vocabulary\n", (long long)id);
+            return false;
+        }
     }
     return true;
 }

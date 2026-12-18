@@ -188,14 +188,23 @@ struct Q4IQFile {
         path = p;
         fp = fopen(p.c_str(), "rb");
         if (!fp) { fprintf(stderr, "Cannot open %s\n", p.c_str()); std::exit(1); }
-        if (fread(&hdr, sizeof(hdr), 1, fp) != 1 || hdr.magic != Q4IQ_MAGIC) {
+        if (fread(&hdr, sizeof(hdr), 1, fp) != 1 || hdr.magic != Q4IQ_MAGIC || hdr.version != Q4IQ_VERSION) {
             fprintf(stderr, "Invalid .q4iq header in %s\n", p.c_str()); std::exit(1);
         }
-        std::vector<Q4IQTensorEntry> ents(hdr.n_tensors);
-        if (fread(ents.data(), sizeof(Q4IQTensorEntry), hdr.n_tensors, fp) != hdr.n_tensors) {
-            fprintf(stderr, "Truncated .q4iq table in %s\n", p.c_str()); std::exit(1);
+        if (fseeko(fp, 0, SEEK_END) || ftello(fp) < 0 ||
+            (uint64_t)ftello(fp) != hdr.total_size || hdr.data_offset > hdr.total_size ||
+            !hdr.n_tensors || sizeof(hdr) + uint64_t(hdr.n_tensors) * sizeof(Q4IQTensorEntry) > hdr.data_offset ||
+            fseeko(fp, sizeof(hdr), SEEK_SET)) {
+            fprintf(stderr, "Invalid .q4iq table size in %s\n", p.c_str()); std::exit(1);
         }
-        for (const auto& e : ents) map[std::string(e.name)] = e;
+        for (uint32_t i = 0; i < hdr.n_tensors; ++i) {
+            Q4IQTensorEntry e;
+            if (fread(&e, sizeof(e), 1, fp) != 1 || !e.name[0] || !memchr(e.name, 0, sizeof(e.name)) ||
+                e.ndim > 4 || e.offset < hdr.data_offset || e.offset > hdr.total_size ||
+                e.nbytes > hdr.total_size - e.offset || !map.emplace(e.name, e).second) {
+                fprintf(stderr, "Invalid .q4iq tensor %u in %s\n", i, p.c_str()); std::exit(1);
+            }
+        }
     }
 
     const Q4IQTensorEntry& entry(const std::string& name) const {
@@ -210,7 +219,10 @@ struct Q4IQFile {
     bool has(const std::string& name) const { return map.find(name) != map.end(); }
 
     void read_slice(uint64_t file_off, void* dst, size_t nbytes) {
-        fseeko(fp, (int64_t)file_off, SEEK_SET);
+        if (file_off > hdr.total_size || nbytes > hdr.total_size - file_off ||
+            fseeko(fp, (int64_t)file_off, SEEK_SET)) {
+            fprintf(stderr, "Invalid .q4iq read in %s\n", path.c_str()); std::exit(1);
+        }
         size_t done = 0;
         uint8_t* p = reinterpret_cast<uint8_t*>(dst);
         while (done < nbytes) {
@@ -4516,16 +4528,6 @@ void Qwen4IQEngine::dump_logits(const std::vector<std::vector<int64_t>>& prompts
 // ============================================================================
 // CLI Driver
 // ============================================================================
-static std::vector<int64_t> parse_i64_csv(const std::string& s) {
-    std::vector<int64_t> v;
-    std::stringstream ss(s);
-    std::string item;
-    while (std::getline(ss, item, ',')) {
-        if (!item.empty()) v.push_back(std::stoll(item));
-    }
-    return v;
-}
-
 int main(int argc, char** argv) {
     std::string model_path   = "/root/models/qwen4_iq.q4iq";
     std::string ple_path     = "/root/models/ngram/Qwen4-35B-A3B-ngram-IQ4_NL.gguf";
@@ -4595,7 +4597,7 @@ int main(int argc, char** argv) {
         else if (a == "--no-ple-prefetch") ple_prefetch_cli = false;
         else if (a == "--ple-row-check")   ple_row_check_flag = true;
         else if (a == "--dflash")          dflash_path  = next();
-        else if (a == "--df-vocab")        df_vocab     = std::stoi(next());
+        else if (a == "--df-vocab") { if (!parse_df_vocab(next(), df_vocab)) return 1; }
         else if (a == "--df-conf")         df_conf      = std::stof(next());
         else if (a == "--no-tree")         use_tree     = false;
         else if (a == "--tree-temp")       tree_temp    = std::stof(next());
@@ -4733,6 +4735,8 @@ int main(int argc, char** argv) {
         fprintf(stderr, "ERROR: PLE cache and lookahead require --ple-io direct\n");
         return 1;
     }
+    std::vector<int64_t> stop_ids;
+    if (!parse_token_ids(stop_str, stop_ids)) return 1;
     Qwen4IQEngine eng;
     eng.df_vocab_limit = df_vocab;
     eng.use_tree = use_tree && (tree_temp > 0.0f);
@@ -4766,7 +4770,6 @@ int main(int argc, char** argv) {
     if (!dump_prof.empty()) eng.enable_expert_profiler();
     if (profile_step) eng.profile_step_latency();
 
-    auto stop_ids = parse_i64_csv(stop_str);
 
     if (!dump_logits.empty()) {
         eng.dump_logits(cli_prompts, dump_logits);
@@ -4850,7 +4853,14 @@ int main(int argc, char** argv) {
                 fflush(stdout);
                 continue;
             }
-            auto req_prompt = parse_i64_csv(req_ids_str);
+            std::vector<int64_t> req_prompt, req_stops;
+            if (!parse_token_ids(req_ids_str, req_prompt) ||
+                (req_stops_str != "-" && !parse_token_ids(req_stops_str, req_stops))) {
+                eng.pending_groups.clear();
+                printf("ERR invalid_token_id\n");
+                fflush(stdout);
+                continue;
+            }
             if (req_prompt.empty()) {
                 eng.pending_groups.clear();
                 printf("ERR empty_prompt\n");
@@ -4866,7 +4876,7 @@ int main(int argc, char** argv) {
             }
             if (req_max_new < 1) req_max_new = 1;
             if (req_max_new > avail) req_max_new = avail;
-            auto req_stops = (req_stops_str == "-") ? stop_ids : parse_i64_csv(req_stops_str);
+            if (req_stops_str == "-") req_stops = stop_ids;
             double pf_s = 1e-9, dec_s = 1e-9, avg_acc = 1.0;
             std::vector<int64_t> out;
 #if defined(SIGUSR1)

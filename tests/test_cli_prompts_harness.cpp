@@ -26,6 +26,13 @@ int main(int argc, char** argv) {
     CHECK(!parse_ok("99999999999999999999", {}), "overflow rejected");
     CHECK(!parse_ok("1,2;3", {}), "semicolon in single list rejected");
     CHECK(parse_ok("-1,2", {-1,2}), "negative parses (validate rejects range)");
+    std::vector<int64_t> ids;
+    CHECK(parse_token_ids("0,248319", ids) && ids.size() == 2, "vocabulary endpoints");
+    CHECK(!parse_token_ids("-1", ids) && !parse_token_ids("248320", ids), "stdin bounds");
+    int vocab = 0;
+    CHECK(parse_df_vocab("248320", vocab) && vocab == 248320, "full draft vocabulary");
+    CHECK(!parse_df_vocab("1x", vocab) && !parse_df_vocab("0", vocab) &&
+          !parse_df_vocab("248321", vocab), "draft vocabulary bounds");
     // ids-file: CRLF + comma-space + blank lines.
     // The fixture path is caller-supplied via argv[1] (a private temp
     // folder); without it this subsection is skipped but the strict

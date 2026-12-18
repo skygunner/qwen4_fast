@@ -1,0 +1,9 @@
+Before
+GGML type 8, differing Q8_1 blocks 46/16384
+GGML type 14, differing Q8_1 blocks 54/16384
+DFlash shortlist, differing IDs 105/112
+
+After
+GGML type 8, differing Q8_1 blocks 0/16384
+GGML type 14, differing Q8_1 blocks 0/16384
+DFlash shortlist, differing IDs 0/112
