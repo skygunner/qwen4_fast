@@ -42,7 +42,9 @@ else
 fi
 
 version="${OWNER}-$(date +%y%m%d)-$(git rev-parse --short HEAD)-$(git rev-parse --abbrev-ref HEAD)"
-git diff --quiet HEAD 2>/dev/null || version="${version}-dirty"
+# Only the compiled sources decide "dirty": unrelated worktree edits must not
+# make a clean engine build look modified.
+git diff --quiet HEAD -- csrc 2>/dev/null || version="${version}-dirty"
 
 echo "[build] $src -> $out (arch=$arch)"
 echo "[build] version=$version"
