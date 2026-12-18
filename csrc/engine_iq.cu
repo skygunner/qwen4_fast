@@ -3812,9 +3812,16 @@ struct Qwen4IQEngine {
             CUDA_CHECK(cudaMemcpyToSymbolAsync(c_iq_rope_delta, &rope_delta, sizeof(int), 0,
                                                 cudaMemcpyHostToDevice, stream));
         }
+        // Keep a 1..64 row tail on the small-batch path. PLE lookahead must
+        // predict exactly the same row count as the next forward pass.
+        const auto batch_size = [this, N](int p) {
+            const int remaining = N - p;
+            if (pf_chunk == 8192 && remaining > 4096 && remaining <= 4096 + 64) return 4096;
+            return std::min(pf_chunk, remaining);
+        };
         std::future<std::string> next_ple;
-        for (int p = start_pos; p < N; p += pf_chunk) {
-            int B = std::min(pf_chunk, N - p);
+        for (int p = start_pos; p < N;) {
+            const int B = batch_size(p);
             PoolGuard _pg_tail(cpu_pool, hybrid_offload && B <= 8);
             bool is_last = (p + B == N);
             bool sparse  = (p + B > 2051);
@@ -3845,7 +3852,7 @@ struct Qwen4IQEngine {
                 if (ple_debug) ple_sync_io_ms += ple_pf.io_ms - before;
             }
             // Launch the next chunk rows (overlapping with this chunk forward).
-            const int nb = std::min(pf_chunk, N - (p + B));
+            const int nb = batch_size(p + B);
             if (ple_prefetch && nb > 64) {
                 ple_prefetch_stage.resize((size_t)nb * PLE_NUM_HEADS * ple_row_bytes);
                 std::array<int64_t, 2> prev{ids[p + B - 2], ids[p + B - 1]};
@@ -3883,7 +3890,8 @@ struct Qwen4IQEngine {
                 int skip = std::max({0, df_win_start - p, B - DF_SLIDING_WIN});
                 dflash2_commit_ctx(B - skip, nullptr, p + skip, nullptr, skip);
             }
-            cur_pos = p + B;
+            p += B;
+            cur_pos = p;
             if (cache_save && cur_pos > start_pos &&
                 (cur_pos == pre_target || cur_pos == ckpt_target || cur_pos == end_target)) {
                 prefix_cache.save_checkpoint(
