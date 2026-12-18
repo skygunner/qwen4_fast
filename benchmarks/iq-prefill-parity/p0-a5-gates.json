@@ -1,0 +1,137 @@
+[
+  {
+    "title": "PF4096 nospec vs dflash2",
+    "pairs": 14,
+    "equal_ids": 14,
+    "tokens": 1615,
+    "fields": 150,
+    "equal_fields": 150,
+    "failures": []
+  },
+  {
+    "title": "PF4096 nospec vs hybrid",
+    "pairs": 14,
+    "equal_ids": 14,
+    "tokens": 1615,
+    "fields": 150,
+    "equal_fields": 150,
+    "failures": []
+  },
+  {
+    "title": "PF4096 repeat",
+    "pairs": 1,
+    "equal_ids": 1,
+    "tokens": 32,
+    "fields": 15,
+    "equal_fields": 15,
+    "failures": []
+  },
+  {
+    "title": "PF4096 cache off/on",
+    "pairs": 8,
+    "equal_ids": 8,
+    "tokens": 847,
+    "fields": 120,
+    "equal_fields": 120,
+    "failures": []
+  },
+  {
+    "title": "PF4096 gate vs prior target",
+    "pairs": 56,
+    "equal_ids": 56,
+    "tokens": 5205,
+    "fields": 572,
+    "equal_fields": 572,
+    "failures": []
+  },
+  {
+    "title": "PF4096 off vs prior target",
+    "pairs": 16,
+    "equal_ids": 16,
+    "tokens": 1039,
+    "fields": 208,
+    "equal_fields": 208,
+    "failures": []
+  },
+  {
+    "title": "PF8192 nospec vs dflash2",
+    "pairs": 14,
+    "equal_ids": 14,
+    "tokens": 1615,
+    "fields": 150,
+    "equal_fields": 150,
+    "failures": []
+  },
+  {
+    "title": "PF8192 nospec vs hybrid",
+    "pairs": 14,
+    "equal_ids": 14,
+    "tokens": 1615,
+    "fields": 150,
+    "equal_fields": 150,
+    "failures": []
+  },
+  {
+    "title": "PF8192 repeat",
+    "pairs": 1,
+    "equal_ids": 1,
+    "tokens": 32,
+    "fields": 15,
+    "equal_fields": 15,
+    "failures": []
+  },
+  {
+    "title": "PF8192 cache off/on",
+    "pairs": 8,
+    "equal_ids": 8,
+    "tokens": 847,
+    "fields": 120,
+    "equal_fields": 120,
+    "failures": []
+  },
+  {
+    "title": "PF8192 gate vs prior target",
+    "pairs": 56,
+    "equal_ids": 56,
+    "tokens": 5205,
+    "fields": 572,
+    "equal_fields": 572,
+    "failures": []
+  },
+  {
+    "title": "PF8192 off vs prior target",
+    "pairs": 16,
+    "equal_ids": 16,
+    "tokens": 1039,
+    "fields": 208,
+    "equal_fields": 208,
+    "failures": []
+  },
+  {
+    "title": "cross-PF original",
+    "pairs": 42,
+    "equal_ids": 42,
+    "tokens": 4845,
+    "fields": 450,
+    "equal_fields": 450,
+    "failures": []
+  },
+  {
+    "title": "cross-PF extra",
+    "pairs": 14,
+    "equal_ids": 14,
+    "tokens": 360,
+    "fields": 210,
+    "equal_fields": 210,
+    "failures": []
+  },
+  {
+    "title": "cross-PF off",
+    "pairs": 16,
+    "equal_ids": 16,
+    "tokens": 1039,
+    "fields": 240,
+    "equal_fields": 240,
+    "failures": []
+  }
+]
