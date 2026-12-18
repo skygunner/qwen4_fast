@@ -1,0 +1,44 @@
+208038d7e5fabdc5672080c4b5ba23605da9b43faf802caeb8251bee442e2f01  base.cu
+715259802325c28551a2c130f84ff75ce255f2a70fcc06e549882bbd1f654aea  final.cu
+fd6fab20aacf83ddf960bc4965323b2b94ef6f6147df6df5088884b80aeb7e68  base
+363d45107edc6647c0529305ca449016943083e91740c664d97c858c03e74b50  iq
+a7863539688d1373be3bb350a1c4d3decb6ceb5af1b233ceefe8e96439364fcd  watch
+base86 711 functions 0 nonzero stacks, 711 ptxas records 0 nonzero spill reports
+final86 711 functions 0 nonzero stacks, 711 ptxas records 0 nonzero spill reports
+changed stack 0 []
+changed spill 0 []
+base89 711 functions 0 nonzero stacks, 711 ptxas records 0 nonzero spill reports
+final89 711 functions 0 nonzero stacks, 711 ptxas records 0 nonzero spill reports
+changed stack 0 []
+changed spill 0 []
+base120a 711 functions 19 nonzero stacks, 711 ptxas records 16 nonzero spill reports
+final120a 711 functions 19 nonzero stacks, 711 ptxas records 16 nonzero spill reports
+changed stack 0 []
+changed spill 0 []
+Ran 179 tests in 4.935s
+OK
+Ran 34 tests in 15.658s
+OK (skipped=1)
+nospec vs dflash2 14 pairs 1615 tokens 150 hashes 0 differences []
+nospec vs hybrid 14 pairs 1615 tokens 150 hashes 0 differences []
+repeat 1 pairs 32 tokens 15 hashes 0 differences []
+append [(13000, '0'), (13000, '12288'), (13064, '12288')]
+nospec vs dflash2 14 pairs 1615 tokens 150 hashes 0 differences []
+nospec vs hybrid 14 pairs 1615 tokens 150 hashes 0 differences []
+repeat 1 pairs 32 tokens 15 hashes 0 differences []
+append [(13000, '0'), (13000, '8192'), (13064, '8192')]
+original corpus 42 pairs 4845 tokens 450 hashes 0 differences []
+extra 14 pairs 360 tokens 210 hashes 0 differences []
+no cache 16 pairs 1039 tokens 240 hashes 0 differences []
+cache off/on 4096 8 pairs 847 tokens 120 hashes 3 differences [('pass-4608-4844-0-save', 'nospec', None, ['draft_k', 'draft_v']), ('pass-4608-4844-0-end', 'nospec', None, ['draft_k', 'draft_v']), ('reject-5376-6099-0-end', 'nospec', None, ['draft_k', 'draft_v'])]
+cache off/on tokens 4096 8 pairs 847 tokens 0 hashes 0 differences []
+cache off/on 8192 8 pairs 847 tokens 120 hashes 3 differences [('pass-4608-4844-0-save', 'nospec', None, ['draft_k', 'draft_v']), ('pass-4608-4844-0-end', 'nospec', None, ['draft_k', 'draft_v']), ('reject-5376-6099-0-end', 'nospec', None, ['draft_k', 'draft_v'])]
+cache off/on tokens 8192 8 pairs 847 tokens 0 hashes 0 differences []
+prior divergence 4 pairs 446 tokens 0 hashes 4 differences [('pass-4608-4844-0-end', 'nospec', 7, []), ('text-6336-6542-0-end', 'nospec', 3, []), ('reject-5376-6099-0-save', 'nospec', 1, []), ('plain-20482', 'nospec', 1, [])]
+production match 4 pairs 446 tokens 0 hashes 0 differences []
+probe match 4 pairs 446 tokens 0 hashes 0 differences []
+prefill [(4844, '5190.8', '5702.9', '5537.7'), (6542, '5349.5', '5723.7', '5659.5'), (5376, '5465.8', '5727.4', '5690.9'), (20482, '5455.0', '5641.7', '5570.1')]
+GSM8K tokens 200 200
+  => base: accuracy = 195/200 (97.50%) | exact_vs_ref = 200/200 | avg_tps = 475.6 tok/s (avg_accept=5.758, wall=91.5s)
+  => iq: accuracy = 195/200 (97.50%) | exact_vs_ref = 200/200 | avg_tps = 483.2 tok/s (avg_accept=5.758, wall=91.9s)
+PASS 11 PF4096/PF8192 pairs including repeat and append
