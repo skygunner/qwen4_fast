@@ -68,6 +68,16 @@ QWEN4_MODELS_DIR="$HOME/.qwen4_fast/models" \
 
 先用 Direct 示例的默认值。重复读取大型代码库时，可在脚本副本中紧跟 `--ple-io direct` 添加 `--ple-direct-cache 524288`。该设置会增加主机内存占用。行缓存减少磁盘读取，前缀槽减少重复计算，两者可同时使用。比较同一提示的首次和重复请求时，先核对 `reused`，再比较首 token 等待时间。诊断时可临时加 `--debug=true`，采集后关闭。
 
+## API 计量字段（usage / timings）
+
+三个 OpenAI/Anthropic 兼容接口都按各自规范回报本请求的真实缓存命中与引擎耗时：
+`usage.prompt_tokens_details.cached_tokens`（`/v1/responses` 用
+`input_tokens_details.cached_tokens`，`/v1/messages` 用
+`cache_read_input_tokens`），以及 llama.cpp 风格的
+`timings.cache_n` / `prompt_n` / `prompt_ms` / `predicted_ms`。
+数值是引擎对该请求自己的记账，不含排队时间；引擎不报时报字段缺席（不是填 0）。
+详见 [docs/api-usage-timings.md](docs/api-usage-timings.md)。
+
 ## 常用参数
 
 下表列出程序默认值。脚本会覆盖部分默认值。服务参数写在 `tools/serve.py` 后，IQ 引擎参数放在 `--engine-cmd` 的引号内。
