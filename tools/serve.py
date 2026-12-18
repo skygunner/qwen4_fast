@@ -23,6 +23,7 @@ Supports:
 from __future__ import annotations
 
 import argparse
+import hmac
 import ipaddress
 import json
 import math
@@ -264,6 +265,9 @@ def _env_float(name: str, default: float) -> float:
 CLIENT_IDLE_READ_TIMEOUT_S = _env_float("QWEN4_CLIENT_READ_TIMEOUT", 300.0)
 CLIENT_WRITE_TIMEOUT_S = _env_float("QWEN4_CLIENT_WRITE_TIMEOUT", 10.0)
 CLIENT_CANCEL_DRAIN_WARN_S = _env_float("QWEN4_CLIENT_CANCEL_DRAIN_WARN", 5.0)
+ENGINE_READ_TIMEOUT_S = _env_float("QWEN4_ENGINE_READ_TIMEOUT", 1800.0)
+if not math.isfinite(ENGINE_READ_TIMEOUT_S) or ENGINE_READ_TIMEOUT_S <= 0:
+    raise ValueError("QWEN4_ENGINE_READ_TIMEOUT must be finite and positive")
 
 
 def binary_supports_sampling(bin_path: Any) -> bool:
@@ -951,6 +955,41 @@ def _close_generator(gen: Any) -> None:
         close()
 
 
+def _engine_lines(proc):
+    """Bound a blocked pipe read, including partial lines and cancellation drains."""
+    timeout = ENGINE_READ_TIMEOUT_S
+    done = threading.Event()
+    deadline = None
+
+    def watch():
+        delay = timeout
+        while not done.wait(delay):
+            end = deadline
+            delay = timeout if end is None else end - time.monotonic()
+            if delay <= 0:
+                print(f"[serve] engine read timed out after {timeout:g}s", file=sys.stderr)
+                proc.kill()
+                return
+
+    threading.Thread(target=watch, daemon=True).start()
+    try:
+        while True:
+            deadline = time.monotonic() + timeout
+            line = proc.stdout.readline()
+            deadline = None
+            if not line:
+                if proc.poll() is None:
+                    proc.kill()
+                proc.stdout.close()
+                if proc.stdin is not None:
+                    proc.stdin.close()
+            yield line
+            if not line:
+                return
+    finally:
+        done.set()
+
+
 class EngineWorker:
     """Thread-safe manager around the persistent `--serve-stdin` CUDA engine process."""
 
@@ -969,6 +1008,7 @@ class EngineWorker:
     def start(self) -> None:
         self.stop()
         env = os.environ.copy()
+        env.pop("QWEN4_API_KEY", None)
         if sys.platform.startswith("linux"):
             # Expose pip-installed nvidia-cublas-cu12 / nvidia-cuda-runtime-cu12 libs if present
             import site
@@ -994,8 +1034,7 @@ class EngineWorker:
         )
         assert self.proc.stdout is not None
         self.cancel_supported = False
-        while True:
-            line = self.proc.stdout.readline()
+        for line in _engine_lines(self.proc):
             if not line:
                 rc = self.proc.wait()
                 raise RuntimeError(f"Engine exited before READY (rc={rc})")
@@ -1101,8 +1140,7 @@ class EngineWorker:
 
             finished = False
             try:
-                while True:
-                    line = self.proc.stdout.readline()
+                for line in _engine_lines(self.proc):
                     if not line:
                         rc = self.proc.wait()
                         self.proc = None
@@ -1135,9 +1173,9 @@ class EngineWorker:
                 if not finished and self.proc is not None and self.proc.stdout is not None:
                     cancelled = self.request_cancel()
                     drain_t0 = time.monotonic()
-                    while True:
-                        dline = self.proc.stdout.readline()
+                    for dline in _engine_lines(self.proc):
                         if not dline:
+                            self.proc.wait()
                             self.proc = None
                             break
                         ds = dline.strip()
@@ -2071,21 +2109,31 @@ def make_handler(ctx: ServerContext):
             except OSError:
                 pass
 
-        def _is_loopback(self) -> bool:
+        def _is_local_request(self) -> bool:
             ip = (self.client_address[0] if self.client_address else "") or ""
-            return is_loopback_ip(ip)
+            # Local auth exemption requires both a local peer and a local Host.
+            hosts = self.headers.get_all("Host", [])
+            if not is_loopback_ip(ip) or len(hosts) != 1:
+                return False
+            match = re.fullmatch(r"(localhost|127(?:\.[0-9]{1,3}){3}|\[::1\])(?::([0-9]{1,5}))?",
+                                 hosts[0].strip().lower())
+            if not match or (match[1] != "localhost" and not is_loopback_ip(match[1].strip("[]"))):
+                return False
+            return int(match[2] or 80) == self.server.server_port
 
         def _has_valid_key(self) -> bool:
             auth = self.headers.get("Authorization", "")
             xkey = self.headers.get("x-api-key", "")
-            return bool(ctx.api_key.strip() and (auth == f"Bearer {ctx.api_key}" or xkey == ctx.api_key))
+            return bool(ctx.api_key.strip() and (
+                hmac.compare_digest(auth.encode(), f"Bearer {ctx.api_key}".encode()) or
+                hmac.compare_digest(xkey.encode(), ctx.api_key.encode())))
 
         def _check_auth(self) -> bool:
             origin = (self.headers.get("Origin") or "").strip()
             if origin and not self._is_allowed_origin(origin):
                 self._send_json(403, {"error": {"message": "Origin not allowed", "type": "forbidden_error"}})
                 return False
-            if self._is_loopback():
+            if self._is_local_request():
                 return True
             if self._has_valid_key():
                 return True
@@ -2227,7 +2275,7 @@ def make_handler(ctx: ServerContext):
                 # without a key get bare liveness (no pid/backend/model info).
                 origin = (self.headers.get("Origin") or "").strip()
                 if not (origin and not self._is_allowed_origin(origin)):
-                    if self._is_loopback() or self._has_valid_key():
+                    if self._is_local_request() or self._has_valid_key():
                         payload.update({
                             "model": ctx.model_id,
                             "max_seq": ctx.max_seq,
@@ -3789,9 +3837,9 @@ def main() -> None:
 
     bind_host = args.host
     if not args.api_key.strip():
-        # Pin the checked IPv4 address so bind cannot resolve the hostname again.
+        # Pin the checked address so bind cannot resolve the hostname again.
         try:
-            address = ipaddress.IPv4Address(socket.gethostbyname(bind_host))
+            address = ipaddress.ip_address(bind_host if ":" in bind_host else socket.gethostbyname(bind_host))
         except (OSError, ValueError):
             address = None
         if address is None or not is_loopback_ip(str(address)):
@@ -3874,6 +3922,7 @@ def main() -> None:
 
     # Reserve the TCP port BEFORE loading 15-45 GiB weights into VRAM!
     class _ReuseHTTPServer(ThreadingHTTPServer):
+        address_family = socket.AF_INET6 if ":" in bind_host else socket.AF_INET
         allow_reuse_address = True
 
     bind_port = args.port
@@ -3891,7 +3940,8 @@ def main() -> None:
     assert httpd is not None
     httpd.daemon_threads = True
 
-    print(f"[serve] Reserved http://{args.host}:{bind_port} — loading tokenizer from {tok_dir}...", flush=True)
+    url_host = f"[{args.host}]" if ":" in args.host else args.host
+    print(f"[serve] Reserved http://{url_host}:{bind_port} — loading tokenizer from {tok_dir}...", flush=True)
     tokenizer = load_qwen4_tokenizer(tok_dir)
 
     bin_has_gen_s = binary_supports_sampling(cmd[0]) if cmd else False
@@ -3940,7 +3990,7 @@ def main() -> None:
     signal.signal(signal.SIGINT, handle_sig)
     signal.signal(signal.SIGTERM, handle_sig)
 
-    disp_host = "127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host
+    disp_host = {"0.0.0.0": "127.0.0.1", "::": "[::1]"}.get(args.host, url_host)
     ui_url = f"http://{disp_host}:{bind_port}"
     base_url = f"{ui_url}/v1"
     if sampling_enabled:
