@@ -265,5 +265,43 @@ class EngineStopTests(unittest.TestCase):
         self.assertIsNone(worker.proc)
 
 
+class ResponsesLengthAliasTests(unittest.TestCase):
+    """max_tokens is accepted as a compatibility alias for max_output_tokens on
+    /v1/responses; the spec name wins when both are present."""
+
+    def setUp(self):
+        self.ctx = make_server_ctx()
+        FakeWorker.calls = []
+
+    def resolved(self, path, extra):
+        b = base_body(path)
+        for k in ("max_output_tokens", "max_tokens"):
+            b.pop(k, None)
+        b.update(extra)
+        st, resp, _ = post(self.ctx, path, b)
+        self.assertEqual(st, 200, resp)
+        return FakeWorker.calls[-1]["max_new"]
+
+    def test_alias_only(self):
+        self.assertEqual(self.resolved("/v1/responses", {"max_tokens": 7}), 7)
+
+    def test_spec_name_wins_when_both_present(self):
+        self.assertEqual(
+            self.resolved("/v1/responses", {"max_output_tokens": 9, "max_tokens": 7}), 9)
+
+    def test_alias_validated_like_the_spec_field(self):
+        for bad in (0, -1, "x", 1.5, True):
+            with self.subTest(bad=bad):
+                b = base_body("/v1/responses")
+                b.pop("max_output_tokens", None)
+                b["max_tokens"] = bad
+                st, resp, _ = post(self.ctx, "/v1/responses", b)
+                self.assertEqual(st, 400, f"{bad!r} -> {st} {resp}")
+
+    def test_chat_alias_order_unaffected(self):
+        self.assertEqual(
+            self.resolved("/v1/chat/completions", {"max_completion_tokens": 5, "max_tokens": 7}), 5)
+
+
 if __name__ == "__main__":
     unittest.main()

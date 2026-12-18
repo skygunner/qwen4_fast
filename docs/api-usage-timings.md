@@ -70,3 +70,10 @@ DONE 128 4983.2 131.0 4.800 reused=4096 prefilled=512 prefill_ms=102.7 decode_ms
 
 An engine that prints only the four positional fields keeps working: the keys
 are simply absent, and the server omits the corresponding response fields.
+
+## Request length field on /v1/responses
+
+`max_output_tokens` is the spec name. `max_tokens` is accepted as a
+compatibility alias so clients written for the chat API work unchanged; when
+both are present the spec field wins, and the alias is validated the same way
+(a zero, negative or non-integer value is a 400, never "use the default").
