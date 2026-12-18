@@ -77,3 +77,49 @@ are simply absent, and the server omits the corresponding response fields.
 compatibility alias so clients written for the chat API work unchanged; when
 both are present the spec field wins, and the alias is validated the same way
 (a zero, negative or non-integer value is a 400, never "use the default").
+
+## Truncation and the reasoning item on /v1/responses
+
+A reply cut off by the length limit used to look like a finished one:
+`status: "completed"` with `output_text: ""` and nothing else. Both halves are
+fixed.
+
+**Status.** When generation stopped because it hit `max_output_tokens` (or the
+context limit), the response is now:
+
+```json
+{ "status": "incomplete",
+  "incomplete_details": {"reason": "max_output_tokens"} }
+```
+
+`/v1/chat/completions` already reported `finish_reason: "length"` and
+`/v1/messages` already reported `stop_reason: "max_tokens"`; this brings
+`/v1/responses` in line. Streaming Responses sends the `response.incomplete`
+event instead of `response.completed`, with the same payload shape.
+
+**Reasoning item.** The model thinks inside `<think>…</think>` before answering.
+That text is no longer dropped: the response carries a `reasoning` item with the
+same text as a summary.
+
+```json
+"output": [
+  {"id": "rs_…", "type": "reasoning", "status": "completed",
+   "summary": [{"type": "summary_text", "text": "…the thinking…"}]},
+  {"id": "msg_…", "type": "message", "role": "assistant", "status": "completed",
+   "content": [{"type": "output_text", "text": "1, 2, 3, 4, 5", "annotations": []}]}
+]
+```
+
+Consequences worth knowing:
+
+- A reply truncated **inside** the think block has no visible text, so the
+  message item is omitted: `output` is the reasoning item alone, and
+  `output_text` is `""`. That is a truthful "ran out of budget while thinking",
+  not a silent empty answer.
+- Streaming Responses emits `response.reasoning_summary_text.delta` /
+  `.done` for the reasoning item, then the text deltas — indices in
+  `output_index` match the final snapshot.
+- Reasoning items are always emitted. Consumers must ignore item types they do
+  not handle (standard Responses API behaviour); nothing is configurable here,
+  matching the chat API's existing `reasoning_content` and the Messages API's
+  `thinking` blocks.
