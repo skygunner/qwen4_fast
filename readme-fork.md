@@ -90,6 +90,7 @@ QWEN4_MODELS_DIR="$HOME/.qwen4_fast/models" \
 - `[prefix-cache] reused=73728 prefilled=772 reason=hit vis_matched=1` 表示复用部分覆盖了一个图像组。命中且 `vis_matched=0` 表示仅复用了文本。未命中的 `miss-text` 和 `miss-vis` 区分请求类型，`malformed` 表示视觉布局异常，跳过检查点读写。
 - `--pf-chunk` 仍决定检查点粒度。较小分块可以缩短未复用尾部，也会改变预填充性能。不要把 `--prefix-cache-slots` 当作分块大小。
 - 开关 Prefix Cache 不应改变同一输入的计算结果。`142fe50` 之前，固定分块时切换缓存会间接改变 DFlash 草稿的提交行数、GEMM 累加精度和 Q8 路径选择，导致生成 token 相同但草稿 K/V 不同；现已修复，根因与验证见 [P0-A.5 研发记录](benchmarks/iq-prefill-parity/p0-a5.md)。PF8192 关闭缓存时因此多出最多约 5% 的首 token 延迟，开启缓存无此开销。
+- 完整 Prefill 与逐步 Decode 使用的主模型计算精度仍有差异。[P0-B.5 研究](benchmarks/iq-p0b5/README.md) 已复现首个 HC 投影分叉，独立 FP64 参考和实机高精度候选均已验证。候选的专项语义回归阻止了合入，当前逐步与完整重算的全状态等价仍待解决。
 
 [实测与复测方法](benchmarks/iq-vision-prefix-sm86/README.md)
 
