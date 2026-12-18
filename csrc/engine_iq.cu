@@ -4678,7 +4678,16 @@ static std::vector<int64_t> parse_i64_csv(const std::string& s) {
     return q4iq::parse_i64_csv_fast(s);
 }
 
+// Build identity, stamped by tools/build_iq.sh:
+//   <fork-owner>-<YYMMDD build date>-<short HEAD>-<branch>
+// Ad-hoc nvcc builds omit the macro and honestly report "unknown".
+#ifndef QWEN4_BUILD_VERSION
+#define QWEN4_BUILD_VERSION "unknown"
+#endif
+
 int main(int argc, char** argv) {
+    printf("version: %s\n", QWEN4_BUILD_VERSION);
+    fflush(stdout);
     std::string model_path   = "/root/models/qwen4_iq.q4iq";
     std::string ple_path     = "/root/models/ngram/Qwen4-35B-A3B-ngram-IQ4_NL.gguf";
     std::string mmproj_path;

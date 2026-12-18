@@ -22,6 +22,26 @@ PLE 是模型用到的 n-gram 查找表。本分支支持 IQ4_NL、Q8_0 和 BF16
 
 本仓库是上游 [chenwainuo/qwen4_fast](https://github.com/chenwainuo/qwen4_fast) 的 fork。`main` 分支与上游保持一致（同步镜像，不放本地改动）；`dev` 是本分支的开发主线，在其上做审计修复、正确性验证和性能工作。2026-12-18 已把上游截至 `d0e0fcf` 的 28 个提交合并进 `dev`，合并亲测了 Python 单测、双引擎编译、Gate A 投机一致性与 GSM8K/HumanEval 质量门禁。在 `dev` 验证过的通用修复会按分组提交上游 PR，减少两边差异。思考预算续写（B4）相关分支位于私有仓库，不在本文档范围。
 
+## 构建版本标识
+
+引擎二进制启动时第一行会打印自己的构建标识：
+
+```text
+version: skygunner-261219-754cbb6-dev
+```
+
+格式为 `fork 所有者-构建日期(YYMMDD)-HEAD 短提交-分支`，工作区有未提交改动时再追加 `-dirty`。通过 serve 启动时这一行会显示为 `[engine] version: …`，用来确认正在跑的到底是哪个构建。
+
+只有用 `tools/build_iq.sh` 构建才会打上标识；直接跑 nvcc 而不带 `-DQWEN4_BUILD_VERSION` 的构建会打印 `unknown`，不会谎报成一个提交。
+
+```bash
+tools/build_iq.sh              # IQ 引擎 -> ./qwen4_fast_iq
+tools/build_iq.sh --blackwell  # Blackwell 引擎 -> ./qwen4_fast
+tools/build_iq.sh /tmp/eng     # 自定义输出路径
+```
+
+可用 `QWEN4_FORK_OWNER`、`NVCC`、`CCBIN`、`ARCH` 覆盖默认值。版本里的提交号来自构建时的 HEAD，所以应先提交源码再构建，否则需要 `-dirty` 后缀来表达差异。
+
 ## 交给你的 Agent 安装配置
 
 把 [install.md](install.md) 交给 Agent，告诉它「请按这份说明安装 FastCache，先确认模型位置、端口和监听地址，再启动并验证」。已有模型可以直接复用。请检出本仓库的 `dev` 分支，并按 [部署机硬件重新构建](install.md#3-按部署机的-cpu-和-gpu-重新构建)。
