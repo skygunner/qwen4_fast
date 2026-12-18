@@ -89,6 +89,7 @@ QWEN4_MODELS_DIR="$HOME/.qwen4_fast/models" \
 - `[visten] cache_hit` 只表示复用视觉编码结果。视觉缓存最多 12 项，满时淘汰最近最少使用的一项。为逐字节核验像素，缓存会在内存中保留 RGB 输入，直至淘汰或进程退出。
 - `[prefix-cache] reused=73728 prefilled=772 reason=hit vis_matched=1` 表示复用部分覆盖了一个图像组。命中且 `vis_matched=0` 表示仅复用了文本。未命中的 `miss-text` 和 `miss-vis` 区分请求类型，`malformed` 表示视觉布局异常，跳过检查点读写。
 - `--pf-chunk` 仍决定检查点粒度。较小分块可以缩短未复用尾部，也会改变预填充性能。不要把 `--prefix-cache-slots` 当作分块大小。
+- 开关 Prefix Cache 不应改变同一输入的计算结果。`142fe50` 之前，固定分块时切换缓存会间接改变 DFlash 草稿的提交行数、GEMM 累加精度和 Q8 路径选择，导致生成 token 相同但草稿 K/V 不同；现已修复，根因与验证见 [P0-A.5 研发记录](benchmarks/iq-prefill-parity/p0-a5.md)。PF8192 关闭缓存时因此多出最多约 5% 的首 token 延迟，开启缓存无此开销。
 
 [实测与复测方法](benchmarks/iq-vision-prefix-sm86/README.md)
 

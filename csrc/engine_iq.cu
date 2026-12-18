@@ -795,6 +795,14 @@ struct Qwen4IQEngine {
 
     // ========================================================================
     // Universal Matrix Multiply Dispatcher (Wave 4.5: s8tc_packed + BF16-TC + cuBLAS BF16-TC!)
+    //
+    // fp32_accumulate (P0-A.5): only the FP16 tensor-core path below honours it. It
+    // switches the K-reduction of a packed s8tc GEMM from CUBLAS_COMPUTE_16F to
+    // CUBLAS_COMPUTE_32F while keeping FP16 inputs/outputs. The DFlash2 prefill K/V
+    // projections set it: with FP16 accumulation their result depended on the GEMM
+    // row count (1300 vs 2048 rows over the same tokens differed), and the FP32
+    // reduction is both shape-invariant and closer to an FP64 reference. Default
+    // false keeps every other caller on its previous numerics.
     // ========================================================================
     void matmul_iq(
         const GMat& W,
@@ -936,6 +944,9 @@ struct Qwen4IQEngine {
         //   - out_f32==true (hc_down_inj, router, gdn.ba) or K>4096 -> exact FP32-accum BF16-TC (CUBLAS_COMPUTE_32F)!
         // Match PF4096 GEMM shapes while keeping the outer prefill batch intact.
         constexpr int gemm_rows = 4096;
+        // Packed FP16-TC path. Inputs/weights/outputs stay FP16; only the reduction
+        // type is selected by fp32_accumulate (see the dispatcher comment above).
+        // cuBLAS requires the alpha/beta type to match the compute type.
         if (!out_f32 && W.is_s8tc && W.K <= 4096 && d_pf_A_f16 != nullptr) {
             size_t n_a = (size_t)B * W.K;
             k_bf16_to_half<<<(n_a + 1023) / 1024, 256, 0, stream>>>(X_bf16, d_pf_A_f16, n_a);
@@ -3378,6 +3389,27 @@ struct Qwen4IQEngine {
     // DFlash2 Context Commit + Draft Block (165 MiB VRAM + 0-VRAM UVA codebooks!)
     // ========================================================================
     // tap_row0 (PR #8/#6): row of d_df_taps holding the first of the n_tok tokens; prefill commits a chunk tail in place.
+    //
+    // prefill_ctx (P0-A.5): true only for the three prefill() call sites. For a
+    // large-batch (>64 row) prefill commit it wraps the drafter projections in
+    // CUBLAS_MATH_DISALLOW_REDUCED_PRECISION_REDUCTION and asks the K/V GEMMs for
+    // FP32 accumulation. Reason: the same tokens had to produce the same DFlash K/V
+    // whether the ordinary Prefix Cache was off, on-but-missed, or hit, and the old
+    // path failed that in three ways —
+    //   * df_fc (K=10240, BF16 in/out, FP32 accumulate): cuBLAS picked a
+    //     reduced-precision split-K reduction for some row counts, so 1536 vs 2048
+    //     rows over identical taps differed in 873,810 of 3,145,728 outputs. With
+    //     the flag the common rows are bit-identical.
+    //   * D{n}.qkv K/V slice (FP16 in/out): FP16 accumulation made 1300 vs 2048 rows
+    //     differ; FP32 accumulation is bit-identical across shapes and closer to an
+    //     FP64 reference on all five layers.
+    //   * n_tok <= 64 used to take the Q8-activation path where a larger batch did
+    //     not (see the skip comment in prefill()); that is now avoided by committing
+    //     the full window, so need_q8 stays on the existing exact kernels and
+    //     precise_prefill is deliberately false for it.
+    // Decode commits (commit_verify_state_body) leave prefill_ctx false: their
+    // <=64-row path already runs exact kernels, and the >64-row tree-commit case
+    // keeps its prior numerics (tracked as a separate open item).
     void dflash2_commit_ctx(int n_tok, const int* pos_ptr, int base_pos_imm, cudaStream_t st_override = nullptr,
                             int tap_row0 = 0, bool prefill_ctx = false) {
         if (!has_dflash || n_tok <= 0) return;
@@ -3385,6 +3417,10 @@ struct Qwen4IQEngine {
         const __nv_bfloat16* taps = d_df_taps + (size_t)tap_row0 * 10240;
         bool need_q8 = (n_tok <= 64);
         const bool precise_prefill = prefill_ctx && !need_q8;
+        // Scope the math-mode change to this commit. cublas_h is bound to the main
+        // stream and no other thread enqueues cuBLAS work here (PLE prefetch is
+        // host/disk I/O, vision uses its own handle). CUBLAS_CHECK exits the process
+        // on failure, so a stale mode cannot leak to later calls.
         cublasMath_t old_math = CUBLAS_DEFAULT_MATH;
         if (precise_prefill) {
             CUBLAS_CHECK(cublasGetMathMode(cublas_h, &old_math));
@@ -3397,6 +3433,7 @@ struct Qwen4IQEngine {
         for (int l = 0; l < DF_NUM_LAYERS; ++l) {
             // Rows 2048..2560 of df_layers[l].qkv are K[256] + V[256] = 512 rows!
             GMat kv_m = df_layers[l].qkv.slice_rows(2048, 512);
+            // precise_prefill -> FP32 K-reduction on the packed FP16-TC path.
             matmul_iq(kv_m, d_df_ctx_h, need_q8 ? d_df_q8_2048 : nullptr, d_df_ctx_kv,
                       n_tok, false, false, false, st, nullptr, precise_prefill);
             k_df_store_ctx_kv<<<dim3(n_tok, 2), 128, 0, st>>>(
@@ -3829,6 +3866,12 @@ struct Qwen4IQEngine {
         // Keep a 1..64 row tail on the small-batch path. PLE lookahead must
         // predict exactly the same row count as the next forward pass.
         const int tail = N % 8192 - 4096;
+        // P0-A.5: a PF8192 batch whose remainder crosses the 4096 projection
+        // midpoint by 1..2047 rows is split at that midpoint. This used to apply
+        // only when the Prefix Cache could save a checkpoint, which made the main
+        // model's prefill batches (and therefore the drafter commit row counts)
+        // depend on the cache setting. Now it applies regardless of cache_save;
+        // checkpoint positions and reuse counts are unaffected.
         const int draft_boundary = has_dflash && pf_chunk == 8192 &&
             tail > 0 && tail < DF_SLIDING_WIN ? N - tail : 0;
         const auto batch_size = [this, N, draft_boundary](int p) {
@@ -3900,8 +3943,15 @@ struct Qwen4IQEngine {
             if (B >= 2) { h_ple_prev_cpu[0] = ids[p + B - 2]; h_ple_prev_cpu[1] = ids[p + B - 1]; }
             else        { h_ple_prev_cpu[0] = h_ple_prev_cpu[1]; h_ple_prev_cpu[1] = ids[p]; }
             if (hybrid_offload && B <= 8) CUDA_CHECK(cudaStreamSynchronize(stream));
-            // Keep draft projection shapes independent of cache lookup/save.
-            // A 4096-row pass commits its full window even if the tail overwrites part of it.
+            // P0-A.5: df_target only decides WHETHER this batch commits a draft
+            // window. The commit itself always covers the batch's last
+            // min(B, DF_SLIDING_WIN) rows, so the GEMM shapes no longer depend on
+            // df_win_start, which tracks cache-controlled targets (ckpt_target,
+            // draft_boundary). Before: skip = max({0, df_win_start - p, B - WIN})
+            // gave 1536 rows with the cache off and 2048 with it on for the same
+            // tokens of a 4608-token prompt; the common 1536 taps were identical
+            // but the projection outputs were not. pre_target (vision fallback
+            // checkpoint) still only gates the commit entry, not its shape.
             const int df_target = p < pre_target ? pre_target :
                                   p < ckpt_target ? ckpt_target :
                                   p < draft_boundary ? draft_boundary : N;
@@ -4037,6 +4087,7 @@ struct Qwen4IQEngine {
             if (cpath != nullptr && n_acc > 1) {
                 k_gather_df_tap_inplace_iq<<<5, 256, 0, stream_aux>>>(d_df_taps, cpath, n_acc);
             }
+            // Decode commit: prefill_ctx stays false (exact kernels for n_acc <= 64).
             dflash2_commit_ctx(n_acc, pos_ptr, base_pos_imm, stream_aux);
             CUDA_CHECK(cudaEventRecord(ev_join, stream_aux));
         }
@@ -4070,6 +4121,8 @@ struct Qwen4IQEngine {
             if (cpath != nullptr && n_acc > 1) {
                 k_gather_df_tap_inplace_iq<<<5, 256, 0, stream>>>(d_df_taps, cpath, n_acc);
             }
+            // Decode commit (serial path, incl. n_acc > 64 on 20 GiB+ tiers):
+            // prefill_ctx stays false; the >64-row precision path is a separate open item.
             dflash2_commit_ctx(n_acc, pos_ptr, base_pos_imm);
         }
     }

@@ -1,13 +1,29 @@
 """GPU regression for valid DFlash prefill K/V across Prefix Cache settings.
 
-Build a diagnostic-only source without modifying the normal engine:
-  python tests/check_iq_draft_cache.py --instrument csrc/engine_iq.cu /tmp/iq-probe.cu
-  nvcc -O3 -std=c++17 --use_fast_math -Icsrc -arch=sm_86 /tmp/iq-probe.cu -lcublas -o /tmp/iq-probe
-  python tests/check_iq_draft_cache.py /tmp/iq-probe [model/PLE/DFlash/KV args]
+Guards the P0-A.5 fix (csrc/engine_iq.cu, commit 142fe50): toggling the ordinary
+Prefix Cache at a fixed --pf-chunk must not change the DFlash draft K/V ring.
+Before the fix the generated tokens were identical but the ring differed, so an
+output-only parity test (check_prefill_parity.py) could not see it. This script
+hashes the full ring per layer right after prefill.
 
-The subprocess runs greedy hybrid, with each configuration starting a fresh
-engine. All prompts exceed the 2048-token ring, so every ring slot is valid.
-The probe reads the ring before the first decode and leaves the CUDA state untouched.
+Prompts (all > 2048 tokens so every ring slot is a real token):
+  4608  cache-off committed 1536 rows vs cache-on 2048 -> df_fc reduced-precision
+        reduction diverged. Repeated to exercise a real PF4096 hit (reuse 4096).
+  4844  taps/fc/norm identical, K/V projection diverged under FP16 accumulation.
+        First as a PF4096 append hit, later as a cold request.
+  5376  negative control: 768 vs 2048 rows were already bit-identical.
+  6099  cache-off took the 45-row Q8-activation path vs 2048-row GEMM.
+        First as a PF4096 append hit, later cold.
+Each (pf-chunk, cache) pair runs in a fresh engine process with identical request
+order; cache `reused` counts are asserted so a silent cache-off fallback fails.
+
+Build a diagnostic-only source without modifying the normal engine:
+  python3 tests/check_iq_draft_cache.py --instrument csrc/engine_iq.cu /tmp/iq-probe.cu
+  nvcc -O3 -std=c++17 --use_fast_math -Icsrc -arch=sm_86 /tmp/iq-probe.cu -lcublas -lcublasLt -o /tmp/iq-probe
+  python3 tests/check_iq_draft_cache.py /tmp/iq-probe [model/PLE/DFlash/KV args]
+
+The subprocess runs greedy hybrid. The probe reads the ring before the first
+decode via a blocking cudaMemcpy and leaves the CUDA state untouched.
 """
 import hashlib
 import os
