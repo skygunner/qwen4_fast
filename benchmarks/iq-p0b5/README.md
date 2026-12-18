@@ -4,6 +4,8 @@
 
 [结构化实测数据](results.json) 包含输出分叉、误差、形状测试、GPU 微基准、专项质量和 GSM8K-200 的逐题配对结果。[独立参考工具](reference_projection.py) 可从原始 Q4IQ 权重与已捕获的 BF16 输入生成 FP64 投影。完整原始探针、实验代码、输入、输出、日志及哈希清单保存在本机 `/mnt/ssassd/evaluations/qwen4-p0b5-20261218-8JfNuxyb/`。先前的只读对照位于 `/mnt/ssassd/evaluations/qwen4-p0b-20261218-EVzYTCxE/`。历史文本原文和完整激活转储留在本地证据包。
 
+2026-12-18 第二阶段已完成并**收缩暂缓**：在第一阶段结论之上，依次完成了 L0 HC-up、L0 GDN QKVZ、GDN recurrence 三个下游算子的 operand 分离与候选验证，又测试了全层 HC 统一（mode 20）、仅 up（mode 22）与仅 mhc（mode 23）分解，并对最优窄候选 mode 8 补跑 HumanEval-164 独立门禁。全部候选均在至少一项独立质量门禁上失败，产品计算路径保持基点实现。数值机制解释见下文第 7 节，候选否决矩阵见第 8 节。可复用的独立参考仍只有单张量投影级；完整整模型统一方案尚未实施，P0-B 保持开放，用户已决定先投入引擎日常使用方面，P0-B 路线暂缓。
+
 ## 1. 复现与实验控制
 
 使用 RTX 3080 Ti 12 GB、CUDA 12.8、g++ 13、`-O3 -std=c++17 --use_fast_math -arch=sm_86`；主模型 IQ3_XXS、IQ4_NL PLE、DFlash Q4、INT8 KV、64K resident、128K max、192 MiB 显存预留。模型、PLE、草稿与专家配置文件的 SHA-256 均与历史 P0-B 实验一致。保存基点源码 `src/engine_iq.cu`，SHA-256 为 `ab118f4d04a52e5112a8edd2c55431ece953c93d786054326e06a5a76adc18d0`。
@@ -123,4 +125,41 @@ python3 benchmarks/iq-p0b5/reference_projection.py \
 
 `--input` 是实际算子输入而非 token 文件。`project()` 和 `error()` 可供后续探针直接复用。这个参考刻画的是已存储权重与已捕获 BF16 输入的独立投影数值。完整高精度主模型仍需覆盖更广泛的张量格式、RMSNorm/HC、路由、attention/软最大值、GDN、KV 量化、MoE 和输出层。不能把单张量 FP64 参考当作完整未量化 BF16 模型的 logits 真值。
 
-下一阶段应从已定位的 `L0.ahc.up`/mix 残余分叉入手，单独比较高精度的 HC up 投影与混合路径。继续保存实际 operands 和各自中间输出，尤其是 GPU 量化及 FP16 累加结果，并将独立参考逐步扩展至后续算子。形成新候选后，先通过同历史状态/完整 logits 和已知语义反例，再进行广泛的质量（包括 HumanEval-164 或独立整模型 KLD、长真实请求）、投机、缓存冷/热、PF 和配对性能/资源门禁。当前实验未达到 P0-B 完成条件，也未给出可发布的计算路径。
+## 7. 第二阶段：HC-up、QKVZ 与 GDN recurrence 的残余分叉
+
+第一阶段模式 5 已使 L0 HC-down 的 raw 投影在两路径逐位一致，但完整 logits 仍不一致。沿同一前缀继续追踪，依次定位三个残余分叉，且每一步都用独立 FP64 参考与实际 GPU operands 分离。
+
+### 7.1 L0 HC-up/mix
+
+用只读诊断复现 `k_hc_up_mix_q8_fused` 并保存其 BF16 up 输出（`up5.cu`）：Decode up 对实际 GPU Q8 operands 的 FP64 模型误差为 0，说明其全部误差来自 256 项激活的 Q8 量化（相对误差 0.010243）；Prefill up 对原始权重参考为 0.00192559。模式 7（仅 Decode 精确 up）使 step up/mix 对原始参考误差为 0、mix 差异由 672 降至 76/2048；模式 8（两侧精确 up，全 260 HC-down）使 step 与 full 的 norm、raw down(260)、BF16 down(256)、inj(4)、raw up(8192)、BF16 up(8192)、mixed(2048) 全部逐位一致，且 TEXT-6542 自由生成与固定历史下一项同为 95085。完整 logits 相对 L2 仍为 0.073894，argmax 同为 1503。原始文件 `up5-analysis.json`、`up-analysis.json`、`rup8-c/`。
+
+### 7.2 L0 GDN QKVZ（Q4_K）
+
+`L0.gdn.qkvz` 为 Q4_K 的 12288×2048 张量。新增独立 Q4_K 解码器（按 `ggml_iq_common.cuh` 的 `dequant256_warp32_to_half` 索引，元素值为 `d*(sc*q) - dmin*m`），并用 production dequantizer 对整张表逐元素验证一致（max diff 0）。在 mode 8 的共同 mixed 输入上：Q8_1 激活相对误差 0.008389；Decode（packed INT8）对原始参考 0.003275、对实际 Q8 operand 模型 0.001176；Prefill（FP16 TC）对原始参考 0.002055、对 FP16 operand 模型 0.001256。原始原始权重×BF16 微内核的 BF16 输出与 FP64 参考完全一致，B=1 计时 0.2783 ms/次（仅微内核）。模式 9（仅 Decode 精确 QKVZ）与模式 10（两侧精确 QKVZ）均使对应路径 QKVZ 与 FP64 参考 0 差异（mode 10 两路径逐位一致）。捕获注意：full 路径为 FP16 deferred 存储，必须在 matmul 后、conv 写入前捕获并按 FP16 读取；此前在 conv 后捕获的数据作废。原始文件 `qkvz2-analysis.json`、`qkvzmicro-analysis.json`、`qkvz-candidates-analysis.json`、`qq8/qq9/qq10/`。
+
+### 7.3 GDN recurrence 与 WY 中间舍入
+
+逐层探针显示 mode 10 的 layer1 入口 hyper 首次分叉（5801/8192 项）。L0 内部细化（修正行距捕获错误后）显示：post-conv QKVZ 两路径仍 0 差异，但 GDN core 在 WY 路径与顺序路径间分叉。顺序路径 `k_gdn_recurrence_iq` 在 FP32 中做 q/k L2 归一化与状态更新；WY Prefill 路径 `k_pf_gdn_wy_prep_iq` 先将归一化 q/k 舍入 BF16，再经 BF16 MMA 做块内三角求解与状态更新。独立回放证明顺序 recurrence kernel 本身与 launch 长度无关（2457 单 launch 与 2456+B=1 两 launch 的 core 4096/4096 逐位一致），且回放 step core 与引擎 step core 相对差 4.4e-7。模式 11（mode 10 + 仅 L0 Prefill 禁用 WY 改顺序 recurrence）使 core（1/4096 差异）与 coregated（1/4096 差异）两路径对齐。mode 12（全部 GDN 层顺序 recurrence）改变了完整 STEP 输出（[279,4087]），说明 WY 与顺序路径在全模型尺度上不等价。原始文件 `now11-f3/`、`seq11/`、`rec-core-*.bf16`。
+
+## 8. 第二阶段候选与质量否决矩阵
+
+所有候选均在实验目录生成，未进入产品源码。质量门禁包括：9 项冻结聊天贪心、33 项全套（8 题×4 采样组合+GSM147）、GSM8K-200 逐题配对、HumanEval-164 逐题配对、Gate A 快筛（12 输入×3 模式）。
+
+| 模式 | 变更范围 | 9 项贪心 | 33 项全套 | GSM-200 | HumanEval-164 | 结论 |
+|---:|---|---:|---:|---:|---:|---|
+| 8 | L0 HC-down 全260 + HC-up，两侧 | 7/9 | 24/33 | 197，零错误退步 | 148（退步75,101,102,129；改善62,160） | 否决 |
+| 9 | mode8 + 仅Decode精确QKVZ | 6/9 | 21/33 | 195（111退步） | 未跑 | 否决 |
+| 10 | mode8 + 两侧精确QKVZ | 5/9 | 15/33 | 195（111,144退步） | 未跑 | 否决 |
+| 11 | mode10 + L0顺序recurrence | 3/9 | 18/33 | GSM147错误 | 未跑 | 否决 |
+| 20 | 全40层 HC-down+up 两侧精确 | 4/9 | 未跑 | 未跑 | 未跑 | 否决 |
+| 22 | 仅L0 HC-up 两侧精确 | 4/9 | 未跑 | 未跑 | 未跑 | 否决 |
+| 23 | 仅L0 mhc down+up 两侧精确 | 6/9 | 未跑 | 未跑 | 未跑 | 否决 |
+
+加上第一阶段已否决的 mode 1/2（仅 Decode 精确 HC-down）、5/6（仅 HC-down 双侧）、7（仅 Decode 精确 HC-up），没有任何候选通过全部独立质量门禁。共同模式是：数值上更接近存储权重数学值的局部改动，在整模型生成中随机产生退步（archive_en 错误、CRT 截断、GSM147 错误、HumanEval 退步），而退步任务在不同候选之间不重合。这表明模型行为是对现有混合精度路径整体校准的，逐算子局部精确化不单调改善质量。
+
+## 9. 收缩结论与后续边界
+
+- 已确立：HC-down、HC-up、QKVZ 的 operand 分离与 FP64 参考；WY 的 BF16 中间舍入是 GDN core 分叉主因；顺序 recurrence 的 launch 无关性；Q4_K 独立解码与 GPU dequant 逐元素一致；全部候选的质量门禁结果。
+- 未证明：全模型所有投影同时统一到同一 operand 模型后的生成质量。该方向需要整模型独立参考与全部投影路径重写（含 Prefill 侧 BF16-TC 级快内核），成本大且成功概率无法由现有证据推断。
+- 用户决定：P0-B 路线先投入到第二阶段为止，暂缓继续深入，优先引擎日常使用方面。本轮不合入任何候选计算路径，`dev` 产品代码保持基点实现。
+- 未来若重启，应先建立覆盖 HC/GDN/QSA/MoE 的整模型 FP64 参考并做小规模质量方向验证，再谈 kernel 实现；不得跳过独立质量门禁直接合入局部精确化。原始证据包见 `/mnt/ssassd/evaluations/qwen4-p0b5-20261218-8JfNuxyb/manifest.json`（2505 个文件），仓库内结构化数据见 [results.json](results.json) 的 `stage2` 字段。
