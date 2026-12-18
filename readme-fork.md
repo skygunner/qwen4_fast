@@ -18,6 +18,10 @@ PLE 是模型用到的 n-gram 查找表。本分支支持 IQ4_NL、Q8_0 和 BF16
 
 此前版本修复了图像或视频后纯文本的位置偏移、Top-64 并列分数的同步问题，以及流式停止词和 Responses 工具调用顺序。详见[灰度验收报告](benchmarks/fastcache-sm86-audit/README.md)。从旧版升级时，若引擎源码有变化，请更新 IQ 引擎并重启 Python 服务。
 
+## 与上游的关系
+
+本仓库是上游 [chenwainuo/qwen4_fast](https://github.com/chenwainuo/qwen4_fast) 的 fork。`main` 分支与上游保持一致（同步镜像，不放本地改动）；`dev` 是本分支的开发主线，在其上做审计修复、正确性验证和性能工作。2026-12-18 已把上游截至 `d0e0fcf` 的 28 个提交合并进 `dev`，合并亲测了 Python 单测、双引擎编译、Gate A 投机一致性与 GSM8K/HumanEval 质量门禁。在 `dev` 验证过的通用修复会按分组提交上游 PR，减少两边差异。思考预算续写（B4）相关分支位于私有仓库，不在本文档范围。
+
 ## 交给你的 Agent 安装配置
 
 把 [install.md](install.md) 交给 Agent，告诉它「请按这份说明安装 FastCache，先确认模型位置、端口和监听地址，再启动并验证」。已有模型可以直接复用。请检出本仓库的 `dev` 分支，并按 [部署机硬件重新构建](install.md#3-按部署机的-cpu-和-gpu-重新构建)。
