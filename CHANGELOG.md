@@ -1,5 +1,37 @@
 # FastCache 更新记录 / Changelog
 
+## Gray L · 2026-12-19 · 预发布
+
+**请同时更新 IQ 二进制与同标签的服务代码。** 本版包含 Gray K 之后的引擎正确性修复、上游 12-18 同步与服务的可观测性改进。保留模型权重、tokenizer 与既有启动参数。
+
+### 引擎（CUDA IQ）
+
+- **预填充分块一致性（P0-A / P0-A.5）**：命中与未命中前缀缓存的预填充现在逐 token 一致。统一 4096 行 cuBLAS 投影形状、保留小块尾巴、跨界窗口整块分裂、草稿计算与检查点位置对齐；DFlash 草稿验证不再受草稿自身 K/V 布局影响。PF4096/PF8192 11 组逐流一致、Gate A 256/256 exact，见[回归矩阵](tests/REGRESSION.md)。
+- **版本标识**：启动第一行打印 `version: skygunner-<日期>-<提交>-<分支>`；`csrc/` 有未提交改动时追加 `-dirty`，旧式构建打印 `unknown`。本版 Linux 与 Windows 预编译包均带标识。
+- 大块预填覆盖全部路由 MoE tile；单 token MoE 数学对齐、草稿候选上界、原生输入校验（非法 token ID 以 400 拒绝）。
+- `--iq-model` 直接加载 Qwen4 GGUF trunk（见 `docs/gguf-live.md`），无需先行 `.q4iq` 重排。
+- Windows：`--ple-io direct` 经 Win32 mmap 支持（随上游同步）。
+
+### 服务（tools/serve.py）
+
+- **usage/timings 真值**：每请求回报真实缓存命中与引擎耗时，`cached_tokens ⊆ prompt_tokens`；引擎不报时字段缺席而不是 0。文档 [api-usage-timings](docs/api-usage-timings.md)。
+- **两阶段计量修正**：思考预算强制闭合后的回复，计数取第一阶段，重预填时间单独以 `reprefill_ms` 报告；缺速率的阶段退出速率分母并打 `[warn] phase_stats_missing`。
+- **工具调用契约**：仅当请求声明了同名函数才结构化为 tool call；未声明 tools、函数名不在声明集、解析失败一律按原文透传正文，`finish_reason` 保持 stop，并打计数器与 `[warn]` 行。文档 [tool-call-contract](docs/tool-call-contract.md)。
+- **诊断日志镜像**：stdout/stderr 自动镜像到 `./logs/serve-<端口>-<时间戳>.log`，引擎子进程 stderr 以 `[engine-err]` 前缀一并入档；不经启动脚本直接运行也有日志。`--log-file` 改路径，`--no-log-file` 关闭，打开失败仅降级警告。
+- `/v1/responses`：接受 `max_tokens` 别名；截断时 `status="incomplete"` 且 `incomplete_details.reason="max_output_tokens"`；reasoning 始终作为 `reasoning` 项输出。
+- 采样惩罚精确化（presence/frequency/repetition/min_p）与思考循环守卫；默认 `--thinking-answer-reserve 512` 防止紧凑输出上限下的空回答。
+- 请求校验与安全批：共享 JSON/采样/长度校验、限制请求体读取并拒绝非常规 HTTP 帧、本地鉴权豁免仅限回环 Host、`/health` 细节对未认证远程客户端脱敏、Chat UI artifact 预览 CSP 收紧、Anthropic `stop_sequences` 同步/流式立即生效且只计已消耗 token、被拒 POST 关闭连接。
+- `qwen4 update` 仅接受平台匹配且 SHA-256 校验通过的下载。
+
+### 包与验证
+
+- Linux 预编译包要求 GLIBC 2.34 / GLIBCXX 3.4.30 及以上，按 cuBLAS 主版本选 cu12 或 cu13。cu13 包保留已知 `k_moe_gu_silu_q8_pf<12>` 8 字节栈例外（默认优化，与 Gray K 相同）。
+- Linux：服务单测 271 项通过（`tests/` 237 + thinking-budget 34）；与 Gray K 的逐 token 对照与长上下文口令检索将随 GPU 空闲补录并更新本页。Windows：参数冒烟与 cuobjdump 架构/资源审计通过，GPU 推理未实测（构建机为 AMD 显卡）。
+
+### English
+
+Upgrade both the binary and the tagged server source. The engine now produces token-identical prefill across prefix-cache hits and misses (consistent projection shapes, tails, window splits, draft alignment; DFlash drafting is draft-K/V independent) and prints a `version:` identity line at startup — both Linux and Windows packages are stamped. The server reports per-request usage/timings truth, corrects two-phase accounting (`reprefill_ms`), enforces a tool-call contract (only declared functions are structured; everything else passes through as text with `[warn]` visibility), mirrors all diagnostics — including engine stderr — to `./logs/` by default, and adds `/v1/responses` truncation reporting, the `max_tokens` alias, exact sampling penalties with a thinking-loop guard, and the 12-18 upstream sync. Linux GPU parity against Gray K and long-context checks will be recorded once the GPU is free; Windows GPU inference remains untested (AMD build host).
+
 ## Gray K · 2026-12-16 · 预发布
 
 **请同时升级 CUDA IQ 二进制和同标签的服务代码。** Gray I / J 的旧引擎不会自动启用 KV Streaming。保留原模型和配置，检查已有启动命令是否显式关闭了驻留池。
