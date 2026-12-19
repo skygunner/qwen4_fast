@@ -17,6 +17,12 @@ def ids_utf8(text):
 
 TOOL = [501, *ids("<function=demo></function>"), 502]
 
+# The contract (docs/tool-call-contract.md): a captured block is structured into
+# tool_use only when the request declared that function. These tests exercise
+# tool-call capture, so they declare `demo` in Anthropic tool format.
+TOOLS = [{"name": "demo", "description": "d",
+           "input_schema": {"type": "object", "properties": {"x": {"type": "string"}}}}]
+
 
 def make_ctx(stream_events):
     ctx = Mock(
@@ -52,7 +58,7 @@ def run_sync(chunks_events, stop_sequences):
     sent = []
     handler._send_json = lambda code, obj: sent.append((code, obj))
     make_handler(ctx)._handle_anthropic_messages(
-        handler, {"messages": [{"role": "user", "content": "hi"}],
+        handler, {"messages": [{"role": "user", "content": "hi"}], "tools": TOOLS,
                   "max_tokens": 128, "stop_sequences": stop_sequences})
     return sent[0][1], closed
 
@@ -64,7 +70,7 @@ def run_stream(bursts, stop_sequences):
     handler._send_sse_event = Mock(side_effect=lambda name, obj: True)
     handler._peer_closed.return_value = False
     make_handler(ctx)._handle_anthropic_messages(
-        handler, {"messages": [{"role": "user", "content": "hi"}], "stream": True,
+        handler, {"messages": [{"role": "user", "content": "hi"}], "tools": TOOLS, "stream": True,
                   "max_tokens": 128, "stop_sequences": stop_sequences})
     sent = handler._send_sse_event.call_args_list
     evts = [(c.args[0], c.args[1]) for c in sent]

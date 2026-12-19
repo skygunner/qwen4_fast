@@ -13,6 +13,11 @@ def ids(text):
 
 TOOL = [501, *ids("<function=demo></function>"), 502]
 
+# The contract (docs/tool-call-contract.md): a captured block is structured into
+# tool_calls only when the request declared that function. These tests exercise
+# tool-call capture, so they declare `demo`.
+TOOLS = [{"type": "function", "function": {"name": "demo", "parameters": {"type": "object", "properties": {"x": {"type": "string"}}}}}]
+
 
 def make_ctx(token_ids):
     ctx = Mock(stop_ids=[503], max_seq=4096, id_tc_start=501, id_tc_end=502,
@@ -33,7 +38,7 @@ def run_sync(token_ids):
     sent = []
     handler._send_json = lambda code, obj: sent.append((code, obj))
     make_handler(ctx)._handle_openai_responses(
-        handler, {"input": "test", "max_output_tokens": 128})
+        handler, {"input": "test", "max_output_tokens": 128, "tools": TOOLS})
     return sent[0][1]
 
 
@@ -44,7 +49,7 @@ def run_stream(token_ids):
     events = []
     handler._send_sse_event = lambda name, obj: events.append(obj) or True
     make_handler(ctx)._handle_openai_responses(
-        handler, {"input": "test", "stream": True, "max_output_tokens": 128})
+        handler, {"input": "test", "stream": True, "max_output_tokens": 128, "tools": TOOLS})
     return events
 
 
@@ -87,7 +92,10 @@ class ResponsesSyncOrderTests(unittest.TestCase):
             self.assertIn("stop=max_tokens", log.getvalue())
             with redirect_stderr(io.StringIO()) as log:
                 run(TOOL[:-1])
-            self.assertIn("tool_calls=1 tool_parse_failed=0 unclosed_tool=1", log.getvalue())
+            # Suffix order: unclosed_tool then the ToolCallGate fields.
+            self.assertIn("unclosed_tool=1", log.getvalue())
+            self.assertIn("tool_calls=1", log.getvalue())
+            self.assertIn("tool_parse_failed=0", log.getvalue())
 
     def check(self, token_ids, expected_types, expected_text=None):
         sync = run_sync(token_ids)

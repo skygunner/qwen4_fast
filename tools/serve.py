@@ -827,6 +827,87 @@ def parse_qwen4_tool_call(body: str, tools: Optional[List[Dict[str, Any]]] = Non
     return None
 
 
+# Exact surface forms of the Qwen4 tool-call special tokens, as the
+# tokenizer decodes them. ToolCallGate re-injects these into content when
+# a captured block is not a declared call. Tests import these constants:
+# display layers mangle these strings, so never retype them by hand.
+TAG_TC_START = "<tool_call>"
+TAG_TC_END = "</tool_call>"
+
+
+def declared_tool_names(tools: Optional[List[Dict[str, Any]]]) -> set:
+    """Function names a request declared; only these may be structured into tool_calls."""
+    names = set()
+    for t in tools if isinstance(tools, list) else []:
+        fn = t.get("function") if isinstance(t, dict) and isinstance(t.get("function"), dict) else t
+        if isinstance(fn, dict) and isinstance(fn.get("name"), str) and fn["name"]:
+            names.add(fn["name"])
+    return names
+
+
+class ToolCallGate:
+    """Per-request tool-call contract (fork decision 2026-12-19, after Trident run tmpliu9v66d).
+
+    A captured <tool_call> block becomes a tool_call only when the request declared that exact
+    function name. Everything else is the model's *text* and is passed through in content verbatim:
+      - no tools declared: the literal <tool_call> tag is never captured, it decodes as content;
+      - a function nobody declared, or a block that does not parse: the raw block text goes back
+        into content (tc_undeclared_fn / tool_parse_failed).
+    finish_reason stays "stop"; each kind is counted in the [gen] line and gets one [warn] line.
+
+    Why pass through rather than parse anyway (the old behaviour: a finish_reason="tool_calls"
+    reply with content=None for a client that declared no tools) or raise (which would hide the
+    model's output behind a server error): the engine's job is fidelity and visibility; the stop
+    lives in the client that asked for text only (Trident, trident/paper_terminal.py, raises on
+    <tool_call> text). Do not add parsing, name fuzzy matching or errors here; a contract change
+    is recorded in docs/tool-call-contract.md with its date.
+    """
+    KINDS = ("tc_text_no_tools", "tc_undeclared_fn", "tool_parse_failed")
+    WARN_TAG = {
+        "tc_text_no_tools": "tool_call_text_without_tools",
+        "tc_undeclared_fn": "tool_call_undeclared_fn",
+        "tool_parse_failed": "tool_call_parse_failed",
+    }
+
+    def __init__(self, tools: Optional[List[Dict[str, Any]]]):
+        self.tools = tools if isinstance(tools, list) else []
+        self.names = declared_tool_names(self.tools)
+        self.counts = dict.fromkeys(self.KINDS, 0)
+        self.chars = dict.fromkeys(self.KINDS, 0)
+
+    @property
+    def active(self) -> bool:
+        """True when <tool_call> blocks should be captured for parsing."""
+        return bool(self.names)
+
+    def note(self, kind: str, text: str = "") -> None:
+        self.counts[kind] += 1
+        self.chars[kind] += len(text)
+
+    def parse(self, inner_text: str, closed: bool = True) -> Tuple[Optional[Dict[str, Any]], str]:
+        """(parsed, "") for a declared call; (None, raw_text) for text to pass through."""
+        parsed = parse_qwen4_tool_call(inner_text, self.tools)
+        if parsed and parsed["function"]["name"] in self.names:
+            return parsed, ""
+        raw = TAG_TC_START + inner_text + (TAG_TC_END if closed else "")
+        self.note("tc_undeclared_fn" if parsed else "tool_parse_failed", raw)
+        return None, raw
+
+    def suffix(self, text_chars: int, tool_calls: int) -> str:
+        return (
+            f" tools={len(self.names)} text_chars={text_chars} tool_calls={tool_calls}"
+            f" tool_parse_failed={self.counts['tool_parse_failed']}"
+            f" tc_text_no_tools={self.counts['tc_text_no_tools']} tc_undeclared_fn={self.counts['tc_undeclared_fn']}"
+        )
+
+    def warn(self, req_id: str, text_chars: int = 0) -> None:
+        """One [warn] line per kind that fired, written just before the request's [gen] line."""
+        for kind in self.KINDS:
+            if self.counts[kind]:
+                n = text_chars if kind == "tc_text_no_tools" else self.chars[kind]
+                sys.stderr.write(f"[warn] {self.WARN_TAG[kind]} req={req_id} count={self.counts[kind]} text_chars={n}\n")
+
+
 class IncrementalDecoder:
     """Safe O(1) streaming BPE decoder that avoids splitting multi-byte UTF-8 characters."""
 
@@ -1993,6 +2074,7 @@ class ServerContext:
             max_new = budget
         else:
             max_new = room
+        cap_first = max_new
         written: List[int] = []  # Exactly the tokens yielded so far; the next generation's prompt ends with them
         think_toks: List[int] = []
         phases: List[Tuple[int, Dict[str, Any]]] = []
@@ -2062,12 +2144,23 @@ class ServerContext:
         if len(phases) == 1:
             yield ("done", phases[0][1])
             return
-        # One reply: the first generation's prefill rate, every output token counted once
-        dec_sec = sum(n / float(st.get("decode_tps") or 0.0) for n, st in phases if float(st.get("decode_tps") or 0.0) > 0.0)
-        n_gen = max(1, sum(n for n, _ in phases))
+        # One reply: the first generation's prefill rate, every output token counted once.
+        # A phase that ended on the loop guard breaks out before its "done" event, so it has no
+        # stats; its tokens are still in completion_tokens but must stay out of the rate
+        # denominators (2026-12-19, 7h ram.sh log: 5792 untimed phase-1 tokens over a 548-token
+        # phase 2 read as decode 4517 tok/s, accept 1.30x). Reported, not guessed at.
+        timed = [(n, st) for n, st in phases if float(st.get("decode_tps") or 0.0) > 0.0]
+        untimed = [n for n, st in phases if float(st.get("decode_tps") or 0.0) <= 0.0]
+        dec_sec = sum(n / float(st.get("decode_tps")) for n, st in timed)
+        n_gen = max(1, sum(n for n, _ in timed))
+        if untimed:
+            sys.stderr.write(f"[warn] phase_stats_missing phases={len(untimed)}/{len(phases)} tokens={sum(untimed)}\n")
         (n_first, st_first), (n_last, st_last) = phases[0], phases[-1]
+        # think_budget_hit = a forced close was inserted (budget cap or loop guard); it does not mean
+        # the model overspent. phase1_hit_max_new = phase 1 generated up to its cap.
         sys.stderr.write(
-            f"[gen] thinking-budget think_budget_hit={1 if close_len else 0} budget={budget} room={room} "
+            f"[gen] thinking-budget think_budget_hit={1 if close_len else 0} "
+            f"phase1_hit_max_new={int(n_first >= cap_first)} budget={budget} room={room} "
             f"phase1={n_first} close={close_len} phase2={n_last} "
             f"phase2_prefill={float(st_last.get('prefill_tps', 0.0)):.0f} tok/s\n"
         )
@@ -2075,7 +2168,7 @@ class ServerContext:
             "completion_tokens": len(written),
             "prefill_tps": float(st_first.get("prefill_tps", 0.0)),
             "decode_tps": (n_gen / dec_sec) if dec_sec > 0.0 else 0.0,
-            "avg_accept": sum(n * float(st.get("avg_accept", 1.0)) for n, st in phases) / n_gen,
+            "avg_accept": (sum(n * float(st.get("avg_accept", 1.0)) for n, st in timed) / n_gen) if timed else 1.0,
         }
         # The counts describe the HTTP request's prompt, which is phase 1: later
         # phases re-prefill that same prompt plus phase-1 output, so summing would
@@ -3108,6 +3201,7 @@ def make_handler(ctx: ServerContext):
                 return
 
             oa_msgs, oa_tools, fake_oa_body = anthropic_to_openai(body)  # shape validated in do_POST via _validate_body
+            gate = ToolCallGate(oa_tools)
 
             model_name = body.get("model") or ctx.model_id
             stream = bool(body.get("stream", False))
@@ -3192,7 +3286,9 @@ def make_handler(ctx: ServerContext):
                                     if rem:
                                         think_parts.append(rem)
                                     think_dec.reset(); in_think = False; just_left_think = True; continue
-                                if tid == ctx.id_tc_start:
+                                if tid == ctx.id_tc_start and not gate.active:
+                                    gate.note("tc_text_no_tools")  # no tools declared: the literal tag is content
+                                elif tid == ctx.id_tc_start:
                                     rem = stop_filter_sync.feed(content_dec.flush(), final=True)
                                     if rem:
                                         txt_parts.append(rem)
@@ -3225,9 +3321,10 @@ def make_handler(ctx: ServerContext):
                         return
                     finally:
                         _close_generator(gen)
+                    unclosed_tool: List[int] = []
                     if stop_filter_sync.matched is None:
                         if cur_tool:
-                            tool_blocks.append(list(cur_tool))
+                            unclosed_tool = list(cur_tool)
                         if in_think:
                             rem = think_dec.flush()
                             if rem:
@@ -3239,21 +3336,29 @@ def make_handler(ctx: ServerContext):
                                 txt_parts.append(rem)
                     txt = "".join(txt_parts)
                     thinking_text = "".join(think_parts)
+                    tool_uses: List[Dict[str, Any]] = []
+                    has_tools = False
+                    # Not a declared function call → the block is text (ToolCallGate); an unclosed block
+                    # never got its </tool_call>, so none is added.
+                    for tb, closed in [(b, True) for b in tool_blocks] + [(unclosed_tool, False)]:
+                        if not tb:
+                            continue
+                        parsed, raw = gate.parse(ctx.tokenizer.decode(tb, skip_special_tokens=False), closed)
+                        txt += raw
+                        if not parsed:
+                            continue
+                        has_tools = True
+                        try:
+                            arg_obj = json.loads(parsed["function"]["arguments"])
+                        except Exception:
+                            arg_obj = {}
+                        tool_uses.append({"type": "tool_use", "id": parsed["id"], "name": parsed["function"]["name"], "input": arg_obj})
                     blocks: List[Dict[str, Any]] = []
                     if thinking_text:
                         blocks.append({"type": "thinking", "thinking": thinking_text})
                     if txt:
                         blocks.append({"type": "text", "text": txt})
-                    has_tools = False
-                    for tb in tool_blocks:
-                        parsed = parse_qwen4_tool_call(ctx.tokenizer.decode(tb, skip_special_tokens=False), oa_tools)
-                        if parsed:
-                            has_tools = True
-                            try:
-                                arg_obj = json.loads(parsed["function"]["arguments"])
-                            except Exception:
-                                arg_obj = {}
-                            blocks.append({"type": "tool_use", "id": parsed["id"], "name": parsed["function"]["name"], "input": arg_obj})
+                    blocks.extend(tool_uses)
                     if not blocks:
                         blocks.append({"type": "text", "text": ""})
                     if stop_filter_sync.matched is not None:
@@ -3277,10 +3382,12 @@ def make_handler(ctx: ServerContext):
                     "content": blocks, "stop_reason": stop_reason, "stop_sequence": stop_filter_sync.matched,
                     "usage": _anthropic_usage(in_toks, out_toks, stats),
                 })
+                gate.warn(msg_id, len(txt))
                 sys.stderr.write(
                     f"[gen] anthropic-sync prompt={in_toks} comp={out_toks} "
                     f"prefill={stats.get('prefill_tps', 0):.0f} tok/s decode={stats.get('decode_tps', 0):.1f} tok/s "
-                    f"accept={stats.get('avg_accept', 1.0):.2f}x finish={stop_reason}\n"
+                    f"accept={stats.get('avg_accept', 1.0):.2f}x finish={stop_reason}"
+                    f"{gate.suffix(len(txt), len(tool_uses))}\n"
                 )
                 return
 
@@ -3332,10 +3439,24 @@ def make_handler(ctx: ServerContext):
                     init_blk = {"type": "thinking", "thinking": ""} if btype == "thinking" else {"type": "text", "text": ""}
                     alive = self._send_sse_event("content_block_start", {"type": "content_block_start", "index": blk_idx, "content_block": init_blk})
 
+            text_chars = 0
+            n_tool_calls = 0
+
+            def emit_text(piece: str) -> None:
+                nonlocal text_chars, alive
+                if not piece:
+                    return
+                text_chars += len(piece)
+                if not alive:
+                    return
+                ensure_block("text")
+                alive = self._send_sse_event("content_block_delta", {"type": "content_block_delta", "index": blk_idx, "delta": {"type": "text_delta", "text": piece}})
+
             def emit_tool(parsed: Dict[str, Any]):
-                nonlocal blk_idx, has_tools, alive
+                nonlocal blk_idx, has_tools, alive, n_tool_calls
                 close_block()
                 has_tools = True
+                n_tool_calls += 1
                 blk_idx += 1
                 if not alive:
                     return
@@ -3376,18 +3497,16 @@ def make_handler(ctx: ServerContext):
                             hit_eos = True; continue
                         if in_tool:
                             if tid == ctx.id_tc_end:
-                                parsed = parse_qwen4_tool_call(ctx.tokenizer.decode(tool_ids, skip_special_tokens=False), oa_tools)
+                                parsed, raw = gate.parse(ctx.tokenizer.decode(tool_ids, skip_special_tokens=False))
                                 tool_ids.clear(); in_tool = False
+                                emit_text(raw)  # empty for a declared call; the raw text otherwise (ToolCallGate)
                                 if parsed:
                                     emit_tool(parsed)
                             else:
                                 tool_ids.append(tid)
                             continue
                         if tid == ctx.id_think_start:
-                            rem = stop_filter.feed(content_dec.flush(), final=True)
-                            if rem and alive:
-                                ensure_block("text")
-                                alive = self._send_sse_event("content_block_delta", {"type": "content_block_delta", "index": blk_idx, "delta": {"type": "text_delta", "text": rem}})
+                            emit_text(stop_filter.feed(content_dec.flush(), final=True))
                             content_dec.reset()
                             if stop_filter.matched is not None:
                                 break
@@ -3399,11 +3518,10 @@ def make_handler(ctx: ServerContext):
                                 alive = self._send_sse_event("content_block_delta", {"type": "content_block_delta", "index": blk_idx, "delta": {"type": "thinking_delta", "thinking": rem}})
                             think_dec.reset(); in_think = False; just_left_think = True
                             close_block(); continue
-                        if tid == ctx.id_tc_start:
-                            rem = stop_filter.feed(content_dec.flush(), final=True)
-                            if rem and alive:
-                                ensure_block("text")
-                                alive = self._send_sse_event("content_block_delta", {"type": "content_block_delta", "index": blk_idx, "delta": {"type": "text_delta", "text": rem}})
+                        if tid == ctx.id_tc_start and not gate.active:
+                            gate.note("tc_text_no_tools")  # no tools declared: the literal tag is content
+                        elif tid == ctx.id_tc_start:
+                            emit_text(stop_filter.feed(content_dec.flush(), final=True))
                             content_dec.reset(); close_block()
                             if stop_filter.matched is not None:
                                 break
@@ -3420,9 +3538,8 @@ def make_handler(ctx: ServerContext):
                                 if piece:
                                     just_left_think = False
                             piece = stop_filter.feed(piece) if piece else ""
-                            if piece and alive:
-                                ensure_block("text")
-                                alive = self._send_sse_event("content_block_delta", {"type": "content_block_delta", "index": blk_idx, "delta": {"type": "text_delta", "text": piece}})
+                            if piece:
+                                emit_text(piece)
                     if stop_filter.matched is not None:
                         break
                 if stop_filter.matched is None:
@@ -3432,14 +3549,12 @@ def make_handler(ctx: ServerContext):
                             ensure_block("thinking")
                             alive = self._send_sse_event("content_block_delta", {"type": "content_block_delta", "index": blk_idx, "delta": {"type": "thinking_delta", "thinking": rem}})
                     elif in_tool and tool_ids:
-                        parsed = parse_qwen4_tool_call(ctx.tokenizer.decode(tool_ids, skip_special_tokens=False), oa_tools)
+                        parsed, raw = gate.parse(ctx.tokenizer.decode(tool_ids, skip_special_tokens=False), closed=False)
+                        emit_text(raw)
                         if parsed:
                             emit_tool(parsed)
                     else:
-                        rem = stop_filter.feed(content_dec.flush(), final=True)
-                        if rem and alive:
-                            ensure_block("text")
-                            alive = self._send_sse_event("content_block_delta", {"type": "content_block_delta", "index": blk_idx, "delta": {"type": "text_delta", "text": rem}})
+                        emit_text(stop_filter.feed(content_dec.flush(), final=True))
                 close_block()
                 out_toks = consumed_toks if stop_filter.matched is not None else stats.get("completion_tokens", 0)
                 if stop_filter.matched is not None:
@@ -3452,10 +3567,12 @@ def make_handler(ctx: ServerContext):
                 if alive:
                     self._send_sse_event("message_delta", {"type": "message_delta", "delta": {"stop_reason": stop_reason, "stop_sequence": stop_filter.matched}, "usage": _anthropic_usage(0, out_toks, stats, with_input=False)})
                     self._send_sse_event("message_stop", {"type": "message_stop"})
+                gate.warn(msg_id, text_chars)
                 sys.stderr.write(
                     f"[gen] anthropic-stream prompt={in_toks} comp={out_toks} "
                     f"prefill={stats.get('prefill_tps', 0):.0f} tok/s decode={stats.get('decode_tps', 0):.1f} tok/s "
-                    f"accept={stats.get('avg_accept', 1.0):.2f}x finish={stop_reason}\n"
+                    f"accept={stats.get('avg_accept', 1.0):.2f}x finish={stop_reason}"
+                    f"{gate.suffix(text_chars, n_tool_calls)}\n"
                 )
             except Exception as e:
                 sys.stderr.write(f"[error] anthropic stream failed: {e}\n")
@@ -3552,7 +3669,7 @@ def make_handler(ctx: ServerContext):
             extra_kw = _extra_reply_kw(body, starts_in_think)
 
             stop_id = None
-            tool_parse_failed = 0
+            gate = ToolCallGate(oa_tools)
             stats: Dict[str, Any] = {}
             in_think = starts_in_think; in_tool = False
             finish_reason = "error"
@@ -3568,12 +3685,9 @@ def make_handler(ctx: ServerContext):
                     return "context_limit"
                 return "unknown"
 
-            def parse_tool(ids: List[int]) -> Optional[Dict[str, Any]]:
-                nonlocal tool_parse_failed
-                parsed = parse_qwen4_tool_call(ctx.tokenizer.decode(ids, skip_special_tokens=False), oa_tools)
-                if not parsed:
-                    tool_parse_failed += 1
-                return parsed
+            def parse_tool(ids: List[int], closed: bool = True) -> Tuple[Optional[Dict[str, Any]], str]:
+                """(parsed, "") for a declared call; (None, raw_text) for text to pass through (ToolCallGate)."""
+                return gate.parse(ctx.tokenizer.decode(ids, skip_special_tokens=False), closed)
 
             def finish_response(tool_count: int, text_chars: int) -> None:
                 out = stats.get("completion_tokens", 0)
@@ -3584,13 +3698,14 @@ def make_handler(ctx: ServerContext):
                 else:
                     stop = stop_kind()
                 ctx.end_request(in_toks, dict(stats, stop_reason=stop, response_id=resp_id), finish_reason)
+                gate.warn(resp_id, text_chars)
                 sys.stderr.write(
                     f"[gen] responses-{'stream' if stream else 'sync'} prompt={in_toks} comp={out} "
                     f"prefill={stats.get('prefill_tps', 0):.0f} tok/s decode={stats.get('decode_tps', 0):.1f} tok/s "
                     f"accept={stats.get('avg_accept', 1.0):.2f}x finish={finish_reason} "
-                    f"stop={stop} stop_id={stop_id} engine_done={int('completion_tokens' in stats)} tool_calls={tool_count} "
-                    f"tool_parse_failed={tool_parse_failed} unclosed_tool={int(in_tool)} "
-                    f"text_chars={text_chars} id={resp_id} time={time.strftime('%Y-%m-%dT%H:%M:%S%z')}\n"
+                    f"stop={stop} stop_id={stop_id} engine_done={int('completion_tokens' in stats)} "
+                    f"unclosed_tool={int(in_tool)}{gate.suffix(text_chars, tool_count)} "
+                    f"id={resp_id} time={time.strftime('%Y-%m-%dT%H:%M:%S%z')}\n"
                 )
 
             if not stream:
@@ -3624,7 +3739,8 @@ def make_handler(ctx: ServerContext):
                                     continue
                                 if tid == ctx.id_think_start: in_think = True; continue
                                 if tid == ctx.id_think_end and in_think: in_think = False; continue
-                                if tid == ctx.id_tc_start: in_tool = True; cur_tool.clear(); continue
+                                if tid == ctx.id_tc_start and gate.active: in_tool = True; cur_tool.clear(); continue
+                                if tid == ctx.id_tc_start: gate.note("tc_text_no_tools")  # no tools declared: the literal tag is content
                                 if in_think:
                                     reason_ids.append(tid); continue
                                 if not in_think:
@@ -3639,7 +3755,7 @@ def make_handler(ctx: ServerContext):
                         self._send_json(500, {"error": {"message": str(e), "type": "server_error"}})
                         return
                     if cur_tool:
-                        segments.append(("tool", list(cur_tool)))
+                        segments.append(("tool_unclosed", list(cur_tool)))
                     # Mirror SSE: one message item placed where first text
                     # appeared; function calls keep their relative order.
                     tool_items: List[Dict[str, Any]] = []
@@ -3651,7 +3767,11 @@ def make_handler(ctx: ServerContext):
                                 msg_index = len(tool_items)
                             text_parts.append(ctx.tokenizer.decode(seg_ids, skip_special_tokens=False))
                         else:
-                            parsed = parse_tool(seg_ids)
+                            parsed, raw = parse_tool(seg_ids, closed=(kind == "tool"))
+                            if raw:  # not a declared call: it is text (ToolCallGate)
+                                if msg_index is None:
+                                    msg_index = len(tool_items)
+                                text_parts.append(raw)
                             if parsed:
                                 tool_items.append({
                                     "id": f"fc_{uuid.uuid4().hex[:16]}", "type": "function_call", "status": "completed",
@@ -3781,8 +3901,12 @@ def make_handler(ctx: ServerContext):
                             continue
                         if in_tool:
                             if tid == ctx.id_tc_end:
-                                parsed = parse_tool(tool_ids)
+                                parsed, raw = parse_tool(tool_ids)
                                 tool_ids.clear(); in_tool = False
+                                if raw:
+                                    ensure_msg_started(); acc_text += raw
+                                    if alive:
+                                        alive = self._send_sse_event("response.output_text.delta", {"type": "response.output_text.delta", "item_id": msg_item_id, "output_index": msg_index, "content_index": 0, "delta": raw})
                                 if parsed:
                                     emit_fc(parsed)
                             else:
@@ -3790,12 +3914,14 @@ def make_handler(ctx: ServerContext):
                             continue
                         if tid == ctx.id_think_start: in_think = True; continue
                         if tid == ctx.id_think_end and in_think: in_think = False; just_left_think = True; continue
-                        if tid == ctx.id_tc_start:
+                        if tid == ctx.id_tc_start and gate.active:
                             rem = content_dec.flush()
                             if rem and alive:
                                 ensure_msg_started(); acc_text += rem
                                 alive = alive and self._send_sse_event("response.output_text.delta", {"type": "response.output_text.delta", "item_id": msg_item_id, "output_index": msg_index, "content_index": 0, "delta": rem})
                             content_dec.reset(); in_tool = True; tool_ids.clear(); continue
+                        if tid == ctx.id_tc_start:
+                            gate.note("tc_text_no_tools")  # no tools declared: the literal tag is content
                         if in_think:
                             piece = reason_dec.push(tid)
                             if piece:
@@ -3819,8 +3945,12 @@ def make_handler(ctx: ServerContext):
                     finish_reason = "cancelled"
                     return
                 if in_tool and tool_ids:
-                    parsed = parse_tool(tool_ids)
+                    parsed, raw = parse_tool(tool_ids, closed=False)
                     tool_ids.clear()
+                    if raw:
+                        ensure_msg_started(); acc_text += raw
+                        if alive:
+                            alive = self._send_sse_event("response.output_text.delta", {"type": "response.output_text.delta", "item_id": msg_item_id, "output_index": msg_index, "content_index": 0, "delta": raw})
                     if parsed:
                         emit_fc(parsed)
                 rem_r = reason_dec.flush()
@@ -3944,6 +4074,8 @@ def make_handler(ctx: ServerContext):
             gen = None
             stats: Dict[str, Any] = {"completion_tokens": 0, "prefill_tps": 0.0, "decode_tps": 0.0, "avg_accept": 1.0}
             finish_reason = ""
+            gate = ToolCallGate(tools)
+            text_chars = 0
 
             def emit_delta(delta: Dict[str, Any]) -> None:
                 nonlocal client_alive
@@ -3958,7 +4090,7 @@ def make_handler(ctx: ServerContext):
                 })
 
             def emit_content(piece: str, final: bool = False) -> None:
-                nonlocal just_left_think
+                nonlocal just_left_think, text_chars
                 if stop_filter.matched is not None:
                     return
                 if just_left_think and piece:
@@ -3968,6 +4100,7 @@ def make_handler(ctx: ServerContext):
                 if piece or final:
                     piece = stop_filter.feed(piece, final=final)
                 if piece:
+                    text_chars += len(piece)
                     emit_delta({"content": piece})
 
             ctx.begin_request()
@@ -4016,7 +4149,9 @@ def make_handler(ctx: ServerContext):
                                 tc_text = ctx.tokenizer.decode(tool_ids, skip_special_tokens=False)
                                 tool_ids.clear()
                                 in_tool = False
-                                parsed = parse_qwen4_tool_call(tc_text, tools)
+                                parsed, raw = gate.parse(tc_text)
+                                if raw:
+                                    emit_content(raw)  # not a declared call: it is text (ToolCallGate)
                                 if parsed:
                                     idx = len(tool_calls_out)
                                     tool_calls_out.append(parsed)
@@ -4049,7 +4184,9 @@ def make_handler(ctx: ServerContext):
                             in_think = False
                             just_left_think = True
                             continue
-                        if tid == ctx.id_tc_start:
+                        if tid == ctx.id_tc_start and not gate.active:
+                            gate.note("tc_text_no_tools")  # no tools declared: the literal tag is content
+                        elif tid == ctx.id_tc_start:
                             flush_batches()
                             emit_content(content_dec.flush(), final=True)
                             if stop_filter.matched is not None:
@@ -4080,7 +4217,9 @@ def make_handler(ctx: ServerContext):
                         emit_delta({"reasoning_content": rem})
                 elif in_tool and tool_ids:
                     tc_text = ctx.tokenizer.decode(tool_ids, skip_special_tokens=False)
-                    parsed = parse_qwen4_tool_call(tc_text, tools)
+                    parsed, raw = gate.parse(tc_text, closed=False)
+                    if raw:
+                        emit_content(raw)
                     if parsed:
                         idx = len(tool_calls_out)
                         tool_calls_out.append(parsed)
@@ -4139,10 +4278,12 @@ def make_handler(ctx: ServerContext):
                     except (BrokenPipeError, ConnectionResetError):
                         pass
 
+                gate.warn(req_id, text_chars)
                 sys.stderr.write(
                     f"[gen] stream prompt={prompt_tok_count} comp={comp_tokens} "
                     f"prefill={stats.get('prefill_tps', 0):.0f} tok/s decode={stats.get('decode_tps', 0):.1f} tok/s "
-                    f"accept={stats.get('avg_accept', 1.0):.2f}x finish={finish_reason}\n"
+                    f"accept={stats.get('avg_accept', 1.0):.2f}x finish={finish_reason}"
+                    f"{gate.suffix(text_chars, len(tool_calls_out))}\n"
                 )
             except Exception as e:
                 sys.stderr.write(f"[error] stream failed: {e}\n")
@@ -4185,6 +4326,7 @@ def make_handler(ctx: ServerContext):
             just_left_think = False
             consumed = 0
             content_dec = IncrementalDecoder(ctx.tokenizer) if has_stops else None
+            gate = ToolCallGate(tools)
             gen = None
 
             def flush_content() -> bool:
@@ -4236,7 +4378,9 @@ def make_handler(ctx: ServerContext):
                                 in_think = False
                                 just_left_think = True
                                 continue
-                            if tid == ctx.id_tc_start:
+                            if tid == ctx.id_tc_start and not gate.active:
+                                gate.note("tc_text_no_tools")  # no tools declared: the literal tag is content
+                            elif tid == ctx.id_tc_start:
                                 if flush_content():
                                     break
                                 in_tool = True
@@ -4268,9 +4412,10 @@ def make_handler(ctx: ServerContext):
                     _close_generator(gen)
 
                 hit_stop_string = stop_filter.matched is not None
+                unclosed_tool: List[int] = []
                 if not hit_stop_string:
                     if cur_tool:
-                        tool_blocks.append(cur_tool)
+                        unclosed_tool = list(cur_tool)
                     if not in_think and not in_tool:
                         flush_content()
                         hit_stop_string = stop_filter.matched is not None
@@ -4281,10 +4426,16 @@ def make_handler(ctx: ServerContext):
                     content_text = content_text.lstrip("\n")
 
                 tool_calls = []
-                for blk in tool_blocks:
-                    parsed = parse_qwen4_tool_call(ctx.tokenizer.decode(blk, skip_special_tokens=False), tools)
+                # Not a declared function call → the block is text (ToolCallGate); an unclosed block
+                # never got its </tool_call>, so none is added.
+                for blk, closed in [(b, True) for b in tool_blocks] + [(unclosed_tool, False)]:
+                    if not blk:
+                        continue
+                    parsed, raw = gate.parse(ctx.tokenizer.decode(blk, skip_special_tokens=False), closed)
                     if parsed:
                         tool_calls.append(parsed)
+                    else:
+                        content_text += raw
 
                 if hit_stop_string:
                     comp_tokens = consumed
@@ -4337,10 +4488,12 @@ def make_handler(ctx: ServerContext):
             if cached is not None:
                 resp["usage"]["prompt_tokens_details"] = {"cached_tokens": cached}
             self._send_json(200, resp)
+            gate.warn(req_id, len(content_text))
             sys.stderr.write(
                 f"[gen] sync prompt={prompt_tok_count} comp={comp_tokens} "
                 f"prefill={stats.get('prefill_tps', 0):.0f} tok/s decode={stats.get('decode_tps', 0):.1f} tok/s "
-                f"accept={stats.get('avg_accept', 1.0):.2f}x finish={finish_reason}\n"
+                f"accept={stats.get('avg_accept', 1.0):.2f}x finish={finish_reason}"
+                f"{gate.suffix(len(content_text), len(tool_calls))}\n"
             )
 
     return OpenAIHandler

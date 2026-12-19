@@ -98,6 +98,12 @@ QWEN4_MODELS_DIR="$HOME/.qwen4_fast/models" \
 数值是引擎对该请求自己的记账，不含排队时间；引擎不报时报字段缺席（不是填 0）。
 详见 [docs/api-usage-timings.md](docs/api-usage-timings.md)。
 
+## 工具调用契约
+
+只有请求声明过的函数名才会被结构化成 tool call；未声明 tools、函数名不在声明集、
+解析失败的块一律按原文透传进 content（finish_reason 仍为 stop），并打计数器与
+`[warn]` 行。详见 [docs/tool-call-contract.md](docs/tool-call-contract.md)。
+
 ## 常用参数
 
 下表列出程序默认值。脚本会覆盖部分默认值。服务参数写在 `tools/serve.py` 后，IQ 引擎参数放在 `--engine-cmd` 的引号内。

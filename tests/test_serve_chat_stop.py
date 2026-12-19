@@ -17,6 +17,11 @@ def ids_utf8(text):
 TOOL = [501, *ids("<function=demo></function>"), 502]
 TOOL_STOP_ARG = [501, *ids("<function=demo><parameter=x>STOP</parameter></function>"), 502]
 
+# The contract (docs/tool-call-contract.md): a captured block is structured into
+# tool_calls only when the request declared that function. These tests exercise
+# tool-call capture, so they declare `demo`.
+TOOLS = [{"type": "function", "function": {"name": "demo", "parameters": {"type": "object", "properties": {"x": {"type": "string"}}}}}]
+
 
 def make_ctx(stream_events):
     ctx = Mock(
@@ -50,7 +55,7 @@ def run_sync(events, stop_strings):
     sent = []
     handler._send_json = lambda code, obj: sent.append((code, obj))
     make_handler(ctx)._handle_non_stream(
-        handler, "chatcmpl-test", 0, "model", [1], 1, 128, False, None, stop_strings)
+        handler, "chatcmpl-test", 0, "model", [1], 1, 128, False, TOOLS, stop_strings)
     assert sent and sent[0][0] == 200, sent
     return sent[0][1], tracker
 
@@ -62,7 +67,7 @@ def run_stream(events, stop_strings):
     out = []
     handler._send_sse = lambda obj: out.append(obj) or True
     make_handler(ctx)._handle_stream(
-        handler, "chatcmpl-test", 0, "model", [1], 1, 128, False, None, stop_strings, True)
+        handler, "chatcmpl-test", 0, "model", [1], 1, 128, False, TOOLS, stop_strings, True)
     deltas = [e["choices"][0]["delta"] for e in out if e.get("choices")]
     msg = {key: "".join(d.get(key, "") for d in deltas) for key in ("content", "reasoning_content")}
     msg["tool_calls"] = [tc for d in deltas for tc in d.get("tool_calls", [])]
