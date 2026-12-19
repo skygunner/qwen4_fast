@@ -1,0 +1,144 @@
+=== A --temperature 0 ===
+[swift_A] url=http://127.0.0.1:8080 model=qwen4-35b-a3b prompts=16 temp=0.0 thinking=False manifest=292925bd8c5c
+  warmup 1/1 ok
+  [ 1/16] prose_01_consensus   | ptok=   81 ctok= 512 | ttft= 0.164s | dec= 166.7 tok/s | e2e= 158.6 tok/s | mem=11883 MiB
+  [ 2/16] prose_02_gpu_roofline | ptok=   97 ctok= 512 | ttft= 0.134s | dec= 211.2 tok/s | e2e= 200.5 tok/s | mem=11883 MiB
+  [ 3/16] prose_03_db_mvcc     | ptok=   79 ctok= 512 | ttft= 0.122s | dec= 222.8 tok/s | e2e= 212.0 tok/s | mem=11883 MiB
+  [ 4/16] prose_04_tcp_bbr     | ptok=   96 ctok= 512 | ttft= 0.133s | dec= 200.3 tok/s | e2e= 190.8 tok/s | mem=11883 MiB
+  [ 5/16] code_01_lru_ttl      | ptok=   92 ctok= 512 | ttft= 0.134s | dec= 320.3 tok/s | e2e= 296.1 tok/s | mem=11883 MiB
+  [ 6/16] code_02_bplus_search | ptok=   88 ctok= 512 | ttft= 0.124s | dec= 288.0 tok/s | e2e= 269.7 tok/s | mem=11883 MiB
+  [ 7/16] code_03_streaming_sse | ptok=   96 ctok= 512 | ttft= 0.124s | dec= 291.3 tok/s | e2e= 272.6 tok/s | mem=11883 MiB
+  [ 8/16] code_04_cuda_softmax | ptok=   86 ctok= 512 | ttft= 0.115s | dec= 293.5 tok/s | e2e= 275.8 tok/s | mem=11883 MiB
+  [ 9/16] json_01_incident     | ptok=  246 ctok= 364 | ttft= 0.203s | dec= 374.8 tok/s | e2e= 310.5 tok/s | mem=11883 MiB
+  [10/16] json_02_tool_plan    | ptok=  101 ctok= 512 | ttft= 0.119s | dec= 333.6 tok/s | e2e= 310.2 tok/s | mem=11883 MiB
+  [11/16] edit_01_ratelimiter  | ptok=  596 ctok= 640 | ttft= 0.270s | dec= 420.4 tok/s | e2e= 357.6 tok/s | mem=11883 MiB
+  [12/16] edit_02_async_retry  | ptok=  595 ctok= 640 | ttft= 0.224s | dec= 440.2 tok/s | e2e= 381.9 tok/s | mem=11883 MiB
+  [13/16] long8k_01_bughunt    | ptok=10032 ctok= 512 | ttft= 1.880s | dec= 294.0 tok/s | e2e= 141.5 tok/s | mem=11883 MiB
+  [14/16] long8k_02_audit      | ptok=11102 ctok= 512 | ttft= 1.992s | dec= 324.5 tok/s | e2e= 143.5 tok/s | mem=11883 MiB
+  [15/16] long16k_01_dualbug   | ptok=20462 ctok= 512 | ttft= 3.627s | dec= 298.0 tok/s | e2e=  95.8 tok/s | mem=11883 MiB
+  [16/16] long16k_02_refactor  | ptok=22069 ctok= 512 | ttft= 3.906s | dec= 332.5 tok/s | e2e=  94.1 tok/s | mem=11883 MiB
+
+=== SUMMARY [swift_A] ===
+  Overall : decode=283.4 tok/s (macro 300.8) | e2e=195.3 | ttft_mean=0.829s
+  prose           : decode= 197.9 tok/s (macro  200.3) | ttft=0.12-0.16s | pp=639 tok/s
+  code            : decode= 297.7 tok/s (macro  298.3) | ttft=0.12-0.13s | pp=729 tok/s
+  json            : decode= 349.6 tok/s (macro  354.2) | ttft=0.12-0.20s | pp=1077 tok/s
+  edit            : decode= 430.1 tok/s (macro  430.3) | ttft=0.22-0.27s | pp=2412 tok/s
+  long_8k         : decode= 308.5 tok/s (macro  309.3) | ttft=1.88-1.99s | pp=5458 tok/s
+  long_16k        : decode= 314.3 tok/s (macro  315.2) | ttft=3.63-3.91s | pp=5646 tok/s
+  long_all_8k_18k : decode= 311.4 tok/s (macro  312.3) | ttft=1.88-3.91s | pp=5582 tok/s
+Saved -> benchmarks/local_rtx3080ti/budget-20261214-192741-p82vZX/A.json
+id	generated_tokens	reasoning_chars	answer_chars	finish	seconds
+prose_01_consensus	512	0	2407	length	3.2292
+prose_02_gpu_roofline	512	0	1874	length	2.5532
+prose_03_db_mvcc	512	0	2118	length	2.4152
+prose_04_tcp_bbr	512	0	2060	length	2.6833
+code_01_lru_ttl	512	0	2153	length	1.7291
+code_02_bplus_search	512	0	1716	length	1.8982
+code_03_streaming_sse	512	0	2398	length	1.8783
+code_04_cuda_softmax	512	0	1653	length	1.8564
+json_01_incident	364	0	1055	stop	1.1722
+json_02_tool_plan	512	0	1654	length	1.6504
+edit_01_ratelimiter	640	0	2419	length	1.7894
+edit_02_async_retry	640	0	2534	length	1.676
+long8k_01_bughunt	512	0	1702	length	3.6178
+long8k_02_audit	512	0	1506	length	3.5669
+long16k_01_dualbug	512	0	1745	length	5.3424
+long16k_02_refactor	512	0	1412	length	5.4427
+=== B --temperature 1 ===
+[swift_B] url=http://127.0.0.1:8080 model=qwen4-35b-a3b prompts=16 temp=1.0 thinking=False manifest=292925bd8c5c
+  warmup 1/1 ok
+  [ 1/16] prose_01_consensus   | ptok=   81 ctok= 512 | ttft= 0.121s | dec= 196.5 tok/s | e2e= 188.1 tok/s | mem=11883 MiB
+  [ 2/16] prose_02_gpu_roofline | ptok=   97 ctok= 512 | ttft= 0.123s | dec= 253.9 tok/s | e2e= 239.8 tok/s | mem=11883 MiB
+  [ 3/16] prose_03_db_mvcc     | ptok=   79 ctok= 512 | ttft= 0.116s | dec= 211.7 tok/s | e2e= 202.3 tok/s | mem=11883 MiB
+  [ 4/16] prose_04_tcp_bbr     | ptok=   96 ctok= 512 | ttft= 0.122s | dec= 125.4 tok/s | e2e= 122.0 tok/s | mem=11883 MiB
+  [ 5/16] code_01_lru_ttl      | ptok=   92 ctok= 512 | ttft= 0.130s | dec= 335.8 tok/s | e2e= 310.1 tok/s | mem=11883 MiB
+  [ 6/16] code_02_bplus_search | ptok=   88 ctok= 512 | ttft= 0.117s | dec= 323.2 tok/s | e2e= 301.5 tok/s | mem=11883 MiB
+  [ 7/16] code_03_streaming_sse | ptok=   96 ctok= 512 | ttft= 0.119s | dec= 282.6 tok/s | e2e= 265.7 tok/s | mem=11883 MiB
+  [ 8/16] code_04_cuda_softmax | ptok=   86 ctok= 512 | ttft= 0.112s | dec= 251.5 tok/s | e2e= 238.8 tok/s | mem=11883 MiB
+  [ 9/16] json_01_incident     | ptok=  246 ctok= 300 | ttft= 0.179s | dec= 376.7 tok/s | e2e= 308.5 tok/s | mem=11883 MiB
+  [10/16] json_02_tool_plan    | ptok=  101 ctok= 512 | ttft= 0.110s | dec= 355.4 tok/s | e2e= 330.8 tok/s | mem=11883 MiB
+  [11/16] edit_01_ratelimiter  | ptok=  596 ctok= 640 | ttft= 0.222s | dec= 448.1 tok/s | e2e= 388.4 tok/s | mem=11883 MiB
+  [12/16] edit_02_async_retry  | ptok=  595 ctok= 640 | ttft= 0.220s | dec= 493.7 tok/s | e2e= 422.7 tok/s | mem=11883 MiB
+  [13/16] long8k_01_bughunt    | ptok=10032 ctok= 512 | ttft= 1.826s | dec= 312.1 tok/s | e2e= 147.8 tok/s | mem=11883 MiB
+  [14/16] long8k_02_audit      | ptok=11102 ctok= 512 | ttft= 1.985s | dec= 294.2 tok/s | e2e= 137.6 tok/s | mem=11883 MiB
+  [15/16] long16k_01_dualbug   | ptok=20462 ctok= 512 | ttft= 3.630s | dec= 287.7 tok/s | e2e=  94.7 tok/s | mem=11883 MiB
+  [16/16] long16k_02_refactor  | ptok=22069 ctok= 512 | ttft= 3.894s | dec= 288.4 tok/s | e2e=  90.4 tok/s | mem=11883 MiB
+
+=== SUMMARY [swift_B] ===
+  Overall : decode=274.8 tok/s (macro 302.3) | e2e=191.8 | ttft_mean=0.814s
+  prose           : decode= 184.1 tok/s (macro  196.9) | ttft=0.12-0.12s | pp=732 tok/s
+  code            : decode= 294.4 tok/s (macro  298.3) | ttft=0.11-0.13s | pp=758 tok/s
+  json            : decode= 362.9 tok/s (macro  366.0) | ttft=0.11-0.18s | pp=1203 tok/s
+  edit            : decode= 469.8 tok/s (macro  470.9) | ttft=0.22-0.22s | pp=2698 tok/s
+  long_8k         : decode= 302.9 tok/s (macro  303.2) | ttft=1.83-1.99s | pp=5545 tok/s
+  long_16k        : decode= 288.1 tok/s (macro  288.1) | ttft=3.63-3.89s | pp=5652 tok/s
+  long_all_8k_18k : decode= 295.3 tok/s (macro  295.6) | ttft=1.83-3.89s | pp=5616 tok/s
+Saved -> benchmarks/local_rtx3080ti/budget-20261214-192741-p82vZX/B.json
+id	generated_tokens	reasoning_chars	answer_chars	finish	seconds
+prose_01_consensus	512	0	2385	length	2.7218
+prose_02_gpu_roofline	512	0	1696	length	2.1354
+prose_03_db_mvcc	512	0	2321	length	2.5304
+prose_04_tcp_bbr	512	0	2344	length	4.1956
+code_01_lru_ttl	512	0	2117	length	1.6511
+code_02_bplus_search	512	0	1707	length	1.698
+code_03_streaming_sse	512	0	1997	length	1.9272
+code_04_cuda_softmax	512	0	1737	length	2.1436
+json_01_incident	300	0	913	stop	0.9724
+json_02_tool_plan	512	0	1689	length	1.5478
+edit_01_ratelimiter	640	0	2519	length	1.6477
+edit_02_async_retry	640	0	2511	length	1.5141
+long8k_01_bughunt	512	0	1702	length	3.4637
+long8k_02_audit	512	0	1779	length	3.7219
+long16k_01_dualbug	512	0	1650	length	5.4061
+long16k_02_refactor	512	0	1622	length	5.6664
+=== C --temperature 1 --thinking --reasoning-effort high --categories long_16k --server-max-tokens --thinking-budget 0 ===
+[swift_C] url=http://127.0.0.1:8080 model=qwen4-35b-a3b prompts=2 temp=1.0 thinking=True manifest=8d06845d7bb8
+  warmup 1/1 ok
+  [ 1/2] long16k_01_dualbug   | ptok=20461 ctok=8522 | ttft= 3.638s | dec= 280.3 tok/s | e2e= 250.3 tok/s | mem=11883 MiB
+  [ 2/2] long16k_02_refactor  | ptok=22068 ctok=14194 | ttft= 3.909s | dec= 320.4 tok/s | e2e= 294.5 tok/s | mem=11883 MiB
+
+=== SUMMARY [swift_C] ===
+  Overall : decode=304.1 tok/s (macro 300.4) | e2e=276.2 | ttft_mean=3.773s
+  long_16k        : decode= 304.1 tok/s (macro  300.4) | ttft=3.64-3.91s | pp=5636 tok/s
+  long_all_8k_18k : decode= 304.1 tok/s (macro  300.4) | ttft=3.64-3.91s | pp=5636 tok/s
+Saved -> benchmarks/local_rtx3080ti/budget-20261214-192741-p82vZX/C.json
+[gen] thinking-budget think_budget_hit=1 budget=16384 room=32 phase1=16 close=12 phase2=2 phase2_prefill=661 tok/s
+id	generated_tokens	reasoning_chars	answer_chars	finish	seconds
+long16k_01_dualbug	8522	20855	11884	stop	34.0406
+long16k_02_refactor	14194	28014	9105	stop	48.1992
+=== D --temperature 1 --thinking --reasoning-effort high --categories long_16k --server-max-tokens ===
+[swift_D] url=http://127.0.0.1:8080 model=qwen4-35b-a3b prompts=2 temp=1.0 thinking=True manifest=8d06845d7bb8
+  warmup 1/1 ok
+  [ 1/2] long16k_01_dualbug   | ptok=20461 ctok=8522 | ttft= 3.647s | dec= 293.4 tok/s | e2e= 260.7 tok/s | mem=11883 MiB
+  [ 2/2] long16k_02_refactor  | ptok=22068 ctok=14194 | ttft= 3.917s | dec= 336.7 tok/s | e2e= 308.1 tok/s | mem=11883 MiB
+
+=== SUMMARY [swift_D] ===
+  Overall : decode=319.0 tok/s (macro 315.0) | e2e=288.4 | ttft_mean=3.782s
+  long_16k        : decode= 319.0 tok/s (macro  315.0) | ttft=3.65-3.92s | pp=5623 tok/s
+  long_all_8k_18k : decode= 319.0 tok/s (macro  315.0) | ttft=3.65-3.92s | pp=5623 tok/s
+Saved -> benchmarks/local_rtx3080ti/budget-20261214-192741-p82vZX/D.json
+[gen] thinking-budget think_budget_hit=1 budget=16384 room=32 phase1=16 close=12 phase2=2 phase2_prefill=684 tok/s
+id	generated_tokens	reasoning_chars	answer_chars	finish	seconds
+long16k_01_dualbug	8522	20855	11884	stop	32.6915
+long16k_02_refactor	14194	28014	9105	stop	46.0751
+=== E --temperature 1 --thinking --reasoning-effort high --categories long_16k --server-max-tokens --thinking-budget 2048 ===
+[swift_E] url=http://127.0.0.1:8080 model=qwen4-35b-a3b prompts=2 temp=1.0 thinking=True manifest=8d06845d7bb8
+  warmup 1/1 ok
+  [ 1/2] long16k_01_dualbug   | ptok=20461 ctok=2116 | ttft= 3.646s | dec= 188.6 tok/s | e2e= 142.4 tok/s | mem=11883 MiB
+  [ 2/2] long16k_02_refactor  | ptok=22068 ctok=5894 | ttft= 3.909s | dec= 301.7 tok/s | e2e= 251.5 tok/s | mem=11883 MiB
+
+=== SUMMARY [swift_E] ===
+  Overall : decode=260.5 tok/s (macro 245.2) | e2e=209.1 | ttft_mean=3.777s
+  long_16k        : decode= 260.5 tok/s (macro  245.2) | ttft=3.65-3.91s | pp=5630 tok/s
+  long_all_8k_18k : decode= 260.5 tok/s (macro  245.2) | ttft=3.65-3.91s | pp=5630 tok/s
+Saved -> benchmarks/local_rtx3080ti/budget-20261214-192741-p82vZX/E.json
+[gen] thinking-budget think_budget_hit=1 budget=16384 room=32 phase1=16 close=12 phase2=2 phase2_prefill=684 tok/s
+[prefix-cache] reused=16384 prefilled=6137 reason=hit vis_matched=0
+[gen] thinking-budget think_budget_hit=1 budget=2048 room=65536 phase1=2048 close=12 phase2=56 phase2_prefill=5502 tok/s
+[prefix-cache] reused=16384 prefilled=7744 reason=hit vis_matched=0
+[gen] thinking-budget think_budget_hit=1 budget=2048 room=65536 phase1=2048 close=12 phase2=3834 phase2_prefill=5584 tok/s
+id	generated_tokens	reasoning_chars	answer_chars	finish	seconds
+long16k_01_dualbug	2116	7942	206	stop	14.8616
+long16k_02_refactor	5894	4320	13347	stop	23.4393
+Report: benchmarks/local_rtx3080ti/budget-20261214-192741-p82vZX/report.txt

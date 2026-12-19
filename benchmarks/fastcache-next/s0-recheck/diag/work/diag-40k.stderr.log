@@ -1,0 +1,11 @@
+[diag-pf] B=128 calls gdn=30 qsa=10 moe=40 ms gdn=11.354 qsa=2.830 moe=81.373
+[diag-pf] B=4096 calls gdn=60 qsa=20 moe=80 ms gdn=152.835 qsa=129.637 moe=438.505
+[diag-pf] B=4096 calls gdn=90 qsa=30 moe=120 ms gdn=294.647 qsa=289.971 moe=803.821
+[diag-pf] B=4096 calls gdn=120 qsa=40 moe=160 ms gdn=436.864 qsa=452.438 moe=1161.029
+[diag-pf] B=4096 calls gdn=150 qsa=50 moe=200 ms gdn=579.027 qsa=616.913 moe=1522.220
+[diag-pf] B=4096 calls gdn=180 qsa=60 moe=240 ms gdn=721.048 qsa=781.857 moe=1884.653
+[diag-pf] B=4096 calls gdn=210 qsa=70 moe=280 ms gdn=863.452 qsa=949.910 moe=2245.748
+[diag-pf] B=4096 calls gdn=240 qsa=80 moe=320 ms gdn=1005.628 qsa=1120.097 moe=2609.107
+[diag-pf] B=4096 calls gdn=270 qsa=90 moe=360 ms gdn=1148.272 qsa=1293.209 moe=2972.662
+[diag-pf] B=4096 calls gdn=300 qsa=100 moe=400 ms gdn=1290.836 qsa=1466.548 moe=3337.339
+[diag-pf] B=4096 calls gdn=330 qsa=110 moe=440 ms gdn=1433.627 qsa=1639.605 moe=3702.653

@@ -8,7 +8,7 @@ def check(engine_args):
     # Short warm, a 512-token single-chunk overlap case, and a long input that
     # exercises prefetch at both 4096 and 8192 chunk sizes.
     requests = [
-        f"GEN {mode} 16 -1 {','.join(['13', '198'] * pairs)}"
+        f"GEN {mode} 16 - {','.join(['13', '198'] * pairs)}"
         for pairs in (20, 256, 4200)
         for mode in ("nospec", "dflash2", "hybrid")
     ]

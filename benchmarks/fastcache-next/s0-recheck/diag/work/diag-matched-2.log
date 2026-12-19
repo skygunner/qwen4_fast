@@ -1,0 +1,2 @@
+warmup: ttft_wall=0.1137s done=DONE 8 1129.4 121.9 1.000
+prefill_40k: ttft_wall=7.9102s done=DONE 32 5182.6 123.2 1.000

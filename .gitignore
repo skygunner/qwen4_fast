@@ -1,3 +1,5 @@
+AGENTS.md
+logs/
 *.q4b
 *.q4iq
 *.gguf

@@ -1,0 +1,9 @@
+{
+  "order": [
+    "abba-rep1-ram",
+    "abba-rep1-direct",
+    "abba-rep2-direct",
+    "abba-rep2-ram"
+  ],
+  "note": "single --reps 2 invocation; per-process warmup first (excluded)"
+}

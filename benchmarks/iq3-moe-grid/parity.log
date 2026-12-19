@@ -1,0 +1,15 @@
+RTX 3080 Ti sm_86, IQ3_XXS, --pf-chunk 4096, int8 KV, temperature 0, seed 42, max_new 128
+actual = default placement, branch = static UVA + VRAM with max_verify_T 16
+prompt,actual_count,branch_count,actual_modes_equal,branch_modes_equal,paths_equal
+prose,128,128,True,True,True
+code,128,128,True,True,True
+json,128,128,True,True,True
+edit,128,128,True,True,True
+20167,91,91,True,True,True
+m20167,63,63,True,True,True
+18376,85,85,True,True,True
+20371,102,102,True,True,True
+m20479,70,70,True,True,True
+m20480,68,68,True,True,True
+m20481,75,75,True,True,True
+20694,97,97,True,True,True

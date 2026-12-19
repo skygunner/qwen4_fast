@@ -1,0 +1,19 @@
+{
+  "prefill_4k": {
+    "n": 4096,
+    "sha256": "8c2b417442c653178b6170bc1f69ab132de8fbdda985b952f69fd6848bdad599"
+  },
+  "prefill_40k": {
+    "n": 40960,
+    "sha256": "4f710b8e36d388cdfeba3b35247c4e347e03dbdaaf8e74182382cecc41bf3429"
+  },
+  "decode_short": {
+    "n": 55,
+    "sha256": "ce69238a049b4f065e9e42db9c8e5c7d7f63b85d4f64a4cd1fb94f209af12281"
+  },
+  "warmup": {
+    "n": 128,
+    "sha256": "e708f4a082ef4999e1f61d5bcd1290084467e5cfbe01f16b30f1611a3d174e55"
+  },
+  "corpus_source": "md:13 files"
+}

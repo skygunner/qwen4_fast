@@ -1,0 +1,116 @@
+{
+  "schema": "qwen4_fast.a2a_16prompt.v1",
+  "label": "swift_E",
+  "url": "http://127.0.0.1:8080",
+  "model_id": "qwen4-35b-a3b",
+  "manifest_sha256": "8d06845d7bb81210740c81578b844452b12220fbb1aede2bfba3405c73a4e7db",
+  "params": {
+    "temperature": 1.0,
+    "top_p": 0.95,
+    "top_k": 20,
+    "seed": 42,
+    "thinking": true,
+    "reasoning_effort": "high",
+    "max_tokens_override": 0,
+    "cold_nonce": "thinking_1797236958",
+    "server_max_tokens": true,
+    "thinking_budget": 2048
+  },
+  "summary": {
+    "overall": {
+      "n": 2,
+      "prompt_tokens_total": 42529,
+      "completion_tokens_total": 8010,
+      "decode_tps_micro": 260.46,
+      "decode_tps_macro": 245.16,
+      "decode_tps_median": 245.16,
+      "e2e_tps_micro": 209.13,
+      "ttft_mean_s": 3.777,
+      "ttft_min_s": 3.646,
+      "ttft_max_s": 3.909,
+      "prefill_tps_micro": 5629.6
+    },
+    "categories": {
+      "long_16k": {
+        "n": 2,
+        "prompt_tokens_total": 42529,
+        "completion_tokens_total": 8010,
+        "decode_tps_micro": 260.46,
+        "decode_tps_macro": 245.16,
+        "decode_tps_median": 245.16,
+        "e2e_tps_micro": 209.13,
+        "ttft_mean_s": 3.777,
+        "ttft_min_s": 3.646,
+        "ttft_max_s": 3.909,
+        "prefill_tps_micro": 5629.6
+      },
+      "long_all_8k_18k": {
+        "n": 2,
+        "prompt_tokens_total": 42529,
+        "completion_tokens_total": 8010,
+        "decode_tps_micro": 260.46,
+        "decode_tps_macro": 245.16,
+        "decode_tps_median": 245.16,
+        "e2e_tps_micro": 209.13,
+        "ttft_mean_s": 3.777,
+        "ttft_min_s": 3.646,
+        "ttft_max_s": 3.909,
+        "prefill_tps_micro": 5629.6
+      }
+    }
+  },
+  "results": [
+    {
+      "id": "long16k_01_dualbug",
+      "category": "long_16k",
+      "max_tokens": null,
+      "prompt_tokens": 20461,
+      "completion_tokens": 2116,
+      "streamed_chunks": 840,
+      "ttft_s": 3.6459,
+      "gen_s": 11.2156,
+      "total_s": 14.8616,
+      "decode_tps": 188.58,
+      "e2e_tps": 142.38,
+      "prefill_tps": 5612.0,
+      "finish_reason": "stop",
+      "content_chars": 206,
+      "reasoning_chars": 7942,
+      "content_preview": "Let me first inspect the workspace and confirm the two buggy modules programmatically.\n\n<invoke name=\"bash\">\n<parameter name=\"command\">ls && grep -rn \"BUG:\" --include=*.py . | head -20</parameter>\n</i",
+      "server_timings": {
+        "prefill_tokens_per_second": 5644.5,
+        "decode_tokens_per_second": 208.22,
+        "spec_avg_accept": 2.51,
+        "prompt_tokens": 20461,
+        "completion_tokens": 2116
+      },
+      "gpu_mem_mib": 11883
+    },
+    {
+      "id": "long16k_02_refactor",
+      "category": "long_16k",
+      "max_tokens": null,
+      "prompt_tokens": 22068,
+      "completion_tokens": 5894,
+      "streamed_chunks": 1583,
+      "ttft_s": 3.9087,
+      "gen_s": 19.5305,
+      "total_s": 23.4393,
+      "decode_tps": 301.73,
+      "e2e_tps": 251.46,
+      "prefill_tps": 5645.8,
+      "finish_reason": "stop",
+      "content_chars": 13347,
+      "reasoning_chars": 4320,
+      "content_preview": "## Part 1 \u2014 Port / stride comparison for the three named stages\n\n| Stage | `DEFAULT_PORT` | `BATCH_STRIDE` | (capacity, for context) |\n|---|---|---|---|\n| `PipelineStage200` | 9200 | **24** | 96 |\n| `",
+      "server_timings": {
+        "prefill_tokens_per_second": 5678.7,
+        "decode_tokens_per_second": 324.17,
+        "spec_avg_accept": 3.72,
+        "prompt_tokens": 22068,
+        "completion_tokens": 5894
+      },
+      "gpu_mem_mib": 11883
+    }
+  ]
+}

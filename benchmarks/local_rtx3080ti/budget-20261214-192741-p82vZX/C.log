@@ -1,0 +1,8 @@
+[prefix-cache] reused=0 prefilled=29 reason=miss-text vis_matched=0
+[prefix-cache] reused=0 prefilled=57 reason=miss-text vis_matched=0
+[gen] thinking-budget think_budget_hit=1 budget=16384 room=32 phase1=16 close=12 phase2=2 phase2_prefill=661 tok/s
+[gen] stream prompt=29 comp=30 prefill=410 tok/s decode=125.9 tok/s accept=3.36x finish=stop
+[prefix-cache] reused=0 prefilled=20461 reason=miss-text vis_matched=0
+[gen] stream prompt=20461 comp=8522 prefill=5658 tok/s decode=280.3 tok/s accept=3.38x finish=stop
+[prefix-cache] reused=0 prefilled=22068 reason=miss-text vis_matched=0
+[gen] stream prompt=22068 comp=14194 prefill=5680 tok/s decode=320.5 tok/s accept=3.68x finish=stop

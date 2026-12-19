@@ -1,0 +1,80 @@
+--- csrc/engine_iq.cu	2026-12-13 09:46:03.388724124 +1000
++++ benchmarks/fastcache-next/s0-recheck/diag/work/engine_iq_diag.cu	2026-12-13 10:11:26.179417221 +1000
+@@ -2185,6 +2185,29 @@
+         bool need_dense_q8 = exact_path;
+         const TreeSpecIQ* ts = (use_tree_spec && is_verify && B <= 8) ? d_tree_spec : nullptr;
+ 
++        // S0.1 DIAG (isolated copy only): coarse prefill segments via events on the
++        // compute stream. Async caveat: prefill-MoE cold DMA runs on stream_copy and
++        // CPU experts run off-GPU, so the moe span cannot see them; gdn/qsa spans are
++        // only the stream spans between hc_mix_done and hc_combine_start. No syncs in
++        // the hot path: elapsed times computed at end of chunk from stored pairs.
++        static cudaEvent_t diag_ev[4][2] = {};  // [0]=gdn-open [1]=qsa-open [2]=moe [3]=close
++        static double diag_ms[4] = {0, 0, 0, 0};          // [0]=gdn [1]=qsa [2]=moe-span [3]=total
++        static long long diag_n[4] = {0, 0, 0, 0};
++        static int diag_pending = -1;                       // layer awaiting span close
++        static int diag_kind = -1;                          // 0=gdn layer, 1=qsa layer
++        const bool diag_on = (!is_verify && B > 64);
++        if (diag_on && diag_ev[0][0] == nullptr) {
++            for (auto &pr : diag_ev) for (auto &e : pr) CUDA_CHECK(cudaEventCreateWithFlags(&e, cudaEventDefault));
++        }
++        auto diag_close = [&]() {
++            if (!diag_on || diag_pending < 0) return;
++            CUDA_CHECK(cudaEventRecord(diag_ev[3][diag_pending & 1], stream));
++            CUDA_CHECK(cudaEventSynchronize(diag_ev[3][diag_pending & 1]));
++            float ms = 0.0f;
++            CUDA_CHECK(cudaEventElapsedTime(&ms, diag_ev[diag_kind][diag_pending & 1], diag_ev[3][diag_pending & 1]));
++            diag_ms[diag_kind] += ms; diag_n[diag_kind]++;
++            diag_pending = -1; diag_kind = -1;
++        };
+         // 1. Embed + widen to 4 streams [B, 8192]
+         k_embed_widen_iq<<<dim3(B, 8), 256, 0, stream>>>(d_tok_ids, d_embed, d_hyper);
+         // vision splice: overwrite pad-token rows with the stacked vision embeddings
+@@ -2300,6 +2323,7 @@
+                 }
+                 return false;
+             };
++            if (diag_on) { CUDA_CHECK(cudaEventRecord(diag_ev[0][l & 1], stream)); diag_pending = l; diag_kind = 0; }
+             if (l % 4 != 3) {
+                 int gi = gdn_idx++;
+                 // Wave 7/8: Direct save buffer + 2-stream concurrent overlap of gdn_ba on stream_aux!
+@@ -2355,6 +2379,7 @@
+                     matmul_iq(lw.gdn_out, d_gdn_core, need_dense_q8 ? d_q8_4096 : nullptr, d_block_out, B, false, false, exact_path);
+                 }
+             } else {
++                if (diag_on) { CUDA_CHECK(cudaEventRecord(diag_ev[1][l & 1], stream)); diag_pending = l; diag_kind = 1; }
+                 int qi = qsa_idx++;
+                 bool par_qsa = (exact_path && B <= 16);
+                 if (par_qsa) {
+@@ -2450,6 +2475,7 @@
+                 }
+             }
+ 
++            diag_close();
+             // Attn HC Combine (fused Split-K=2 sum!) + Next FFN HC Norm + Inline Q8_1
+             k_hc_combine_cvec_norm_q8<<<dim3(B, 4), 256, 0, stream>>>(
+                 d_hyper, d_block_out, nullptr, nullptr, nullptr, d_inj_w,
+@@ -2460,6 +2486,7 @@
+             run_hc_down_inj(lw.mhc_down_inj);
+             run_hc_up_mix(lw.mhc_up, d_q8_2048);
+ 
++            if (diag_on) CUDA_CHECK(cudaEventRecord(diag_ev[2][0], stream));
+             // Wave 7: Overlap Shared Expert on stream_aux concurrently behind Router + topk8 + group + MoE!
+             bool par_shared = (exact_path && (B <= 8 || lw.moe_sh_d.is_s8tc));
+             cudaStream_t sh_st = par_shared ? stream_aux : stream;
+@@ -2777,6 +2804,7 @@
+                 CUDA_CHECK(cudaStreamWaitEvent(stream, ev_join, 0));
+             }
+ 
++            if (diag_on) { CUDA_CHECK(cudaEventRecord(diag_ev[2][1], stream)); CUDA_CHECK(cudaEventSynchronize(diag_ev[2][1])); float _m = 0.0f; CUDA_CHECK(cudaEventElapsedTime(&_m, diag_ev[2][0], diag_ev[2][1])); diag_ms[2] += _m; diag_n[2]++; }
+             // FFN HC Combine (+ fused optional --cvec projection!) + Next Layer Attn HC Norm!
+             // Wave 5: 1-read MoE[8]+Shared pre-reducer for ALL B (100% bit-identical BF16, eliminates 4x moe_part8 reads!)
+             const float* next_nw = (l + 1 < NUM_LAYERS) ? layers[l + 1].ahc_norm : w_out_hc_norm;
+@@ -2795,6 +2823,7 @@
+             const __nv_bfloat16* norm_src = d_normed + (size_t)(B - lm_B) * HC_DIM;
+             launch_output_hc_and_lmhead(norm_src, lm_B);
+         }
++        if (diag_on) fprintf(stderr, "[diag-pf] B=%d calls gdn=%lld qsa=%lld moe=%lld ms gdn=%.3f qsa=%.3f moe=%.3f\n", B, diag_n[0], diag_n[1], diag_n[2], diag_ms[0], diag_ms[1], diag_ms[2]);
+     }
+ 
+     // Defined right below in global scope (tiny 20-line kernel)

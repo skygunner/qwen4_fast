@@ -1,0 +1,34 @@
+[prefix-cache] reused=0 prefilled=30 reason=miss-text vis_matched=0
+[gen] stream prompt=30 comp=2 prefill=76 tok/s decode=35.1 tok/s accept=3.00x finish=stop
+[prefix-cache] reused=0 prefilled=81 reason=miss-text vis_matched=0
+[gen] stream prompt=81 comp=512 prefill=497 tok/s decode=166.7 tok/s accept=2.29x finish=length
+[prefix-cache] reused=0 prefilled=97 reason=miss-text vis_matched=0
+[gen] stream prompt=97 comp=512 prefill=735 tok/s decode=211.2 tok/s accept=2.62x finish=length
+[prefix-cache] reused=0 prefilled=79 reason=miss-text vis_matched=0
+[gen] stream prompt=79 comp=512 prefill=658 tok/s decode=222.8 tok/s accept=2.63x finish=length
+[prefix-cache] reused=0 prefilled=96 reason=miss-text vis_matched=0
+[gen] stream prompt=96 comp=512 prefill=732 tok/s decode=200.3 tok/s accept=2.33x finish=length
+[prefix-cache] reused=0 prefilled=92 reason=miss-text vis_matched=0
+[gen] stream prompt=92 comp=512 prefill=696 tok/s decode=320.3 tok/s accept=4.67x finish=length
+[prefix-cache] reused=0 prefilled=88 reason=miss-text vis_matched=0
+[gen] stream prompt=88 comp=512 prefill=720 tok/s decode=288.0 tok/s accept=3.72x finish=length
+[prefix-cache] reused=0 prefilled=96 reason=miss-text vis_matched=0
+[gen] stream prompt=96 comp=512 prefill=784 tok/s decode=291.3 tok/s accept=3.71x finish=length
+[prefix-cache] reused=0 prefilled=86 reason=miss-text vis_matched=0
+[gen] stream prompt=86 comp=512 prefill=757 tok/s decode=293.4 tok/s accept=3.66x finish=length
+[prefix-cache] reused=0 prefilled=246 reason=miss-text vis_matched=0
+[gen] stream prompt=246 comp=364 prefill=1220 tok/s decode=374.6 tok/s accept=7.12x finish=stop
+[prefix-cache] reused=0 prefilled=101 reason=miss-text vis_matched=0
+[gen] stream prompt=101 comp=512 prefill=860 tok/s decode=333.7 tok/s accept=4.51x finish=length
+[prefix-cache] reused=0 prefilled=596 reason=miss-text vis_matched=0
+[gen] stream prompt=596 comp=640 prefill=2229 tok/s decode=420.4 tok/s accept=6.28x finish=length
+[prefix-cache] reused=0 prefilled=595 reason=miss-text vis_matched=0
+[gen] stream prompt=595 comp=640 prefill=2680 tok/s decode=440.1 tok/s accept=6.35x finish=length
+[prefix-cache] reused=0 prefilled=10032 reason=miss-text vis_matched=0
+[gen] stream prompt=10032 comp=512 prefill=5373 tok/s decode=294.0 tok/s accept=4.49x finish=length
+[prefix-cache] reused=0 prefilled=11102 reason=miss-text vis_matched=0
+[gen] stream prompt=11102 comp=512 prefill=5607 tok/s decode=324.6 tok/s accept=4.49x finish=length
+[prefix-cache] reused=0 prefilled=20462 reason=miss-text vis_matched=0
+[gen] stream prompt=20462 comp=512 prefill=5675 tok/s decode=298.0 tok/s accept=4.16x finish=length
+[prefix-cache] reused=0 prefilled=22069 reason=miss-text vis_matched=0
+[gen] stream prompt=22069 comp=512 prefill=5684 tok/s decode=332.5 tok/s accept=4.95x finish=length

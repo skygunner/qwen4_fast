@@ -1,0 +1,12 @@
+[prefix-cache] reused=0 prefilled=29 reason=miss-text vis_matched=0
+[prefix-cache] reused=0 prefilled=57 reason=miss-text vis_matched=0
+[gen] thinking-budget think_budget_hit=1 budget=16384 room=32 phase1=16 close=12 phase2=2 phase2_prefill=684 tok/s
+[gen] stream prompt=29 comp=30 prefill=359 tok/s decode=141.1 tok/s accept=3.36x finish=stop
+[prefix-cache] reused=0 prefilled=20461 reason=miss-text vis_matched=0
+[prefix-cache] reused=16384 prefilled=6137 reason=hit vis_matched=0
+[gen] thinking-budget think_budget_hit=1 budget=2048 room=65536 phase1=2048 close=12 phase2=56 phase2_prefill=5502 tok/s
+[gen] stream prompt=20461 comp=2116 prefill=5644 tok/s decode=208.2 tok/s accept=2.51x finish=stop
+[prefix-cache] reused=0 prefilled=22068 reason=miss-text vis_matched=0
+[prefix-cache] reused=16384 prefilled=7744 reason=hit vis_matched=0
+[gen] thinking-budget think_budget_hit=1 budget=2048 room=65536 phase1=2048 close=12 phase2=3834 phase2_prefill=5584 tok/s
+[gen] stream prompt=22068 comp=5894 prefill=5679 tok/s decode=324.2 tok/s accept=3.72x finish=stop

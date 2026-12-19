@@ -1,0 +1,4 @@
+B=2048 tiles=381 grid=508 untouched=0/16384
+B=3783 tiles=555 grid=724 untouched=0/30264
+B=4096 tiles=628 grid=764 untouched=0/32768
+B=8192 tiles=1142 grid=1276 untouched=0/65536

@@ -1,0 +1,115 @@
+{
+  "schema": "qwen4_fast.a2a_16prompt.v1",
+  "label": "swift_D",
+  "url": "http://127.0.0.1:8080",
+  "model_id": "qwen4-35b-a3b",
+  "manifest_sha256": "8d06845d7bb81210740c81578b844452b12220fbb1aede2bfba3405c73a4e7db",
+  "params": {
+    "temperature": 1.0,
+    "top_p": 0.95,
+    "top_k": 20,
+    "seed": 42,
+    "thinking": true,
+    "reasoning_effort": "high",
+    "max_tokens_override": 0,
+    "cold_nonce": "thinking_1797236958",
+    "server_max_tokens": true
+  },
+  "summary": {
+    "overall": {
+      "n": 2,
+      "prompt_tokens_total": 42529,
+      "completion_tokens_total": 22716,
+      "decode_tps_micro": 319.01,
+      "decode_tps_macro": 315.02,
+      "decode_tps_median": 315.02,
+      "e2e_tps_micro": 288.4,
+      "ttft_mean_s": 3.782,
+      "ttft_min_s": 3.647,
+      "ttft_max_s": 3.917,
+      "prefill_tps_micro": 5622.6
+    },
+    "categories": {
+      "long_16k": {
+        "n": 2,
+        "prompt_tokens_total": 42529,
+        "completion_tokens_total": 22716,
+        "decode_tps_micro": 319.01,
+        "decode_tps_macro": 315.02,
+        "decode_tps_median": 315.02,
+        "e2e_tps_micro": 288.4,
+        "ttft_mean_s": 3.782,
+        "ttft_min_s": 3.647,
+        "ttft_max_s": 3.917,
+        "prefill_tps_micro": 5622.6
+      },
+      "long_all_8k_18k": {
+        "n": 2,
+        "prompt_tokens_total": 42529,
+        "completion_tokens_total": 22716,
+        "decode_tps_micro": 319.01,
+        "decode_tps_macro": 315.02,
+        "decode_tps_median": 315.02,
+        "e2e_tps_micro": 288.4,
+        "ttft_mean_s": 3.782,
+        "ttft_min_s": 3.647,
+        "ttft_max_s": 3.917,
+        "prefill_tps_micro": 5622.6
+      }
+    }
+  },
+  "results": [
+    {
+      "id": "long16k_01_dualbug",
+      "category": "long_16k",
+      "max_tokens": null,
+      "prompt_tokens": 20461,
+      "completion_tokens": 8522,
+      "streamed_chunks": 2520,
+      "ttft_s": 3.6472,
+      "gen_s": 29.0442,
+      "total_s": 32.6915,
+      "decode_tps": 293.38,
+      "e2e_tps": 260.68,
+      "prefill_tps": 5610.0,
+      "finish_reason": "stop",
+      "content_chars": 11884,
+      "reasoning_chars": 20855,
+      "content_preview": "## 1. The two buggy modules\n\nScanning all 78 modules, 76 use the canonical FIFO eviction block; **exactly two** replace it with a tail\u2011slice that never touches `_index`:\n\n| # | File | Class | `DEFAULT",
+      "server_timings": {
+        "prefill_tokens_per_second": 5648.6,
+        "decode_tokens_per_second": 293.4,
+        "spec_avg_accept": 3.38,
+        "prompt_tokens": 20461,
+        "completion_tokens": 8522
+      },
+      "gpu_mem_mib": 11883
+    },
+    {
+      "id": "long16k_02_refactor",
+      "category": "long_16k",
+      "max_tokens": null,
+      "prompt_tokens": 22068,
+      "completion_tokens": 14194,
+      "streamed_chunks": 3856,
+      "ttft_s": 3.9168,
+      "gen_s": 42.1583,
+      "total_s": 46.0751,
+      "decode_tps": 336.66,
+      "e2e_tps": 308.06,
+      "prefill_tps": 5634.2,
+      "finish_reason": "stop",
+      "content_chars": 9105,
+      "reasoning_chars": 28014,
+      "content_preview": "## 1. Port comparison (the three requested stages)\n\n| Class | `DEFAULT_PORT` | `BATCH_STRIDE` | (`capacity`, `weight`, `ALERT_THRESHOLD`) |\n|---|---|---|---|\n| `PipelineStage200` | **9200** | 24 | 96,",
+      "server_timings": {
+        "prefill_tokens_per_second": 5670.9,
+        "decode_tokens_per_second": 336.7,
+        "spec_avg_accept": 3.68,
+        "prompt_tokens": 22068,
+        "completion_tokens": 14194
+      },
+      "gpu_mem_mib": 11883
+    }
+  ]
+}
