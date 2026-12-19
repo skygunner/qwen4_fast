@@ -1146,6 +1146,58 @@ def _engine_lines(proc):
         done.set()
 
 
+class TeeStream:
+    """Mirror every write to the original stream and a log file (one lock, flush per write).
+
+    Installed by main() so [gen]/[warn]/[engine-err] diagnostics survive direct launches
+    that bypass the run scripts' `2>&1 | tee` (tmpliu9v66d: the 8080 stderr lived on a
+    terminal and was gone after the fact). Failure to open the log degrades to a warning:
+    logging must never keep the server from starting.
+    """
+
+    def __init__(self, original: TextIO, log_path: Optional[Path]):
+        self.original = original
+        self.lock = threading.Lock()
+        self._log = open(log_path, "a", encoding="utf-8", buffering=1) if log_path else None
+        # print()/argparse test isatty/encoding on the stream; forward what they need.
+        self.isatty = original.isatty
+        self.encoding = getattr(original, "encoding", "utf-8") or "utf-8"
+        self.errors = getattr(original, "errors", "replace") or "replace"
+
+    def write(self, data) -> int:
+        with self.lock:
+            if self._log is not None:
+                try:
+                    self._log.write(data)
+                except Exception:
+                    pass  # a logging failure must never break serving
+            return self.original.write(data)
+
+    def flush(self) -> None:
+        with self.lock:
+            if self._log is not None:
+                try:
+                    self._log.flush()
+                except Exception:
+                    pass
+            self.original.flush()
+
+    def fileno(self) -> int:
+        return self.original.fileno()
+
+    def writable(self) -> bool:
+        return True
+
+    def close(self) -> None:
+        with self.lock:
+            if self._log is not None:
+                try:
+                    self._log.close()
+                except Exception:
+                    pass
+                self._log = None
+
+
 class EngineWorker:
     """Thread-safe manager around the persistent `--serve-stdin` CUDA engine process."""
 
@@ -1186,12 +1238,25 @@ class EngineWorker:
             self.cmd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=sys.stderr,
+            stderr=subprocess.PIPE,
             text=True,
             bufsize=1,
             env=env,
         )
+        assert self.proc.stderr is not None
         assert self.proc.stdout is not None
+
+        def _drain_engine_stderr() -> None:
+            # The engine's 65 fprintf(stderr,...) sites (CUDA/CUBLAS/model-load failures)
+            # used to inherit our fd and bypass any Python-side tee; pump them through
+            # the mirrored sys.stderr instead so they land in terminal + log file too.
+            try:
+                for line in self.proc.stderr:
+                    sys.stderr.write(f"[engine-err] {line.rstrip()}\n")
+            except Exception:
+                pass
+
+        threading.Thread(target=_drain_engine_stderr, name="engine-stderr", daemon=True).start()
         self.cancel_supported = False
         self.delta_prompt_supported = False
         self.sample_penalties_supported = False
@@ -4539,6 +4604,8 @@ def main() -> None:
     ap.add_argument("--kv-stream", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--kv-stream-slots", type=int, default=None, help=argparse.SUPPRESS)
     ap.add_argument("--kv-resident", type=int, metavar="N", help="Resident KV tokens per QSA layer (auto CUDA IQ only; nonzero requires INT8 KV; 0 disables; default 65536 for INT8 windows >=65536, otherwise 0)")
+    ap.add_argument("--log-file", default=None, help="Mirror all server+engine diagnostics to this file (default: ./logs/serve-<port>-<timestamp>.log; '' disables)")
+    ap.add_argument("--no-log-file", action="store_true", help="Disable the diagnostic log mirror")
     args = ap.parse_args()
     if args.kv_stream or args.kv_stream_slots is not None:
         ap.error("--kv-stream/--kv-stream-slots are no longer supported; use --kv-resident N (with --kv int8 on the CUDA IQ backend) instead")
@@ -4546,6 +4613,26 @@ def main() -> None:
         ap.error("--kv-resident cannot be combined with --engine-cmd; put '--kv int8 --kv-resident N' inside --engine-cmd instead")
     global MMPROJ_PATH
     MMPROJ_PATH = args.mmproj
+
+    # Mirror diagnostics to a file so a direct launch (no run-script tee) is still
+    # diagnosable after the fact. The tee wraps the ORIGINAL streams, so run scripts'
+    # `2>&1 | tee` still works unchanged (double logging, harmless).
+    if not args.no_log_file:
+        log_path = Path(args.log_file) if args.log_file else (
+            repo_root / "logs" / f"serve-{args.port}-{time.strftime('%Y%m%d_%H%M%S')}.log")
+        try:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            sys.stdout = TeeStream(sys.stdout, log_path)
+            sys.stderr = TeeStream(sys.stderr, log_path)
+            sys.stderr.write(
+                f"[serve] logging to {log_path} (pid={os.getpid()} UTC={time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())})\n"
+                f"[serve] argv: {shlex.join(sys.argv)}\n"
+            )
+        except OSError as e:
+            # Degrade, never block serving.
+            print(f"[serve] WARNING: log mirror disabled, cannot open {log_path}: {e}", file=sys.stderr, flush=True)
+    else:
+        sys.stderr.write("[serve] log mirror disabled by --no-log-file\n")
 
     # Reject unsupported --iq-model combinations before any host/tokenizer/engine work.
     if args.iq_model is not None:
