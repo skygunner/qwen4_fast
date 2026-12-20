@@ -1,0 +1,33 @@
+2026-12-20 +10:00 | Gray M audit2 local acceptance | engine candidate ef920d3
+RTX 3080 Ti 12288 MiB, NVIDIA driver 620.85.02, CUDA toolkit 12.8 (sm_86).
+Blackwell sm_120a compilation only; Windows, Metal runtime and Blackwell hardware not tested.
+
+CPU: 406 tests, 404 passed, 2 skipped. Thinking Budget: 33 passed, 1 skipped.
+Host C++ harnesses, ASan/UBSan and native pipe protocol fixtures: PASS.
+CUDA resource tables identical to same-toolchain baseline: IQ 711 entries, 0 nonzero STACK, 0 spill stores/loads; Blackwell 276 entries, 27 nonzero STACK (max 512), unchanged 10 ptxas spill-store/load entries (964/912 total bytes).
+
+GPU:
+PASS prefill-parity, prefix-cache, ple-defaults, kv-resident (21 requests), vision-prefix, vision-rope.
+PASS 11 board/boundary prompts plus 261454-token long prompt, 128 generated IDs per mode; nospec/dflash2/hybrid exact and identical to saved Gray M sequences. Passkey both true; long cache reused 258048, prefilled 3406.
+PASS both and hybrid-both board and 4608/13000 passkey/0-diff gates.
+PASS Top-K, race, greedy and sampled native context tail.
+PASS PF4096/PF8192 draft-cache: each 7 paired requests and 70 compared ring fields.
+PASS PLE RAM/direct profile first/timed/after hashes T=1 3a9426ba8876ca9c; T=8 ca8602f2dd54e9b5.
+PASS HTTP Chat, Messages, Responses sync + SSE; Responses vision rejection; Chat input_image alias; image cache red/blue/red and text repeat; decode TCP disconnect telemetry cancelled/client_disconnect, next request 0.199 s, service exit 0.
+PASS request-ID prefill cancellation (synthetic peer-closed callback) and fixed-seed same-process recovery 8/8 cases at 8192,32768,131072,262144 tokens. ACK latency PF4096 766.3,637.5,639.9,644.0 ms; PF8192 1531.9,1388.9,1397.0,1398.0 ms. All 24-token recovery streams identical to cold control.
+PASS RNG phase replay 6/6 (PF4096/8192 x nospec/dflash2/hybrid). First 16 tokens consume 2 draws, mask 0000011000000000. Rebuilt prompt/offset and budgeted server replay exact. Offset-reset negative control diverges at index 27. Continuous vs split first difference index 43, 5 different positions; no claim of continuous/split equivalence.
+
+Quality (same strict final-answer scorer; no comparison against historical permissive GSM thresholds):
+GSM8K-200 Gray M baseline 189/200, candidate 189/200; per-item scores/predictions/diagnostic predictions/token counts identical. Legacy diagnostic score 195/200 for both. Initial historical threshold 195 correctly failed on the stricter scorer.
+HumanEval-164 Gray M baseline 150/164, candidate 150/164; per-item results and token counts identical.
+Same-machine board mean decode (tok/s), prior Gray M -> candidate: nospec 139.6 -> 139.3; dflash2 454.1 -> 455.7; hybrid-both nospec 138.6 -> 139.8, hybrid 448.5 -> 455.4.
+
+Private raw evidence hashes (SHA-256, raw data remains in logs/joint and logs/gm2-checks):
+210f79db3c469505607d1ccf3ba1810513b5d16499c711d3cf56b0a24ad6b75d combined-iq
+584476b8e33c91ac5548bb0f8aba22abc80564e0590e0d718fbb7f4ab6a9744a combined-blackwell
+a97e964c9109ae2d5519014df96097b58f332ebd9c12795ebd129d72cdb2d184 branch.ids.json
+801659e7eb646d6aa9ee85d41c80018a11fc5916f3bab55fff774606db4eadce candidate/gsm_gsm8k200.json
+42b8ddecc13006677d4c23c80328fc47f69ecd416501806e766aa646f26dc79e candidate/he_humaneval164.json
+e956ae2fff9b1dbce8649408b015b9f9015e7333cd4cdab930ae625594e06 baseline/gsm8k_gsm8k200.json
+3c5456fa5fb8de4aa602b6d794e46dc9eaeccc28eda0294fe94bb4082b3cfcbc baseline/humaneval_humaneval164.json
+9289dca6afc6fb13397045c59e8bdb3d657765481ac5c7fc3955f0a73cb05e37 resume-cancel.jsonl

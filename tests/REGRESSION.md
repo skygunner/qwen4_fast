@@ -45,7 +45,7 @@
 bash tests/run_dev_regression.sh cpu       # 语法检查及当前 tests/ 单测
 bash tests/run_dev_regression.sh gpu       # 需要独占 GPU
 # 下方阈值来自本页的 RTX 3080 Ti IQ3_XXS 基线。其他模型、题集或评分版本需单独校准。
-export GSM_MIN_CORRECT=195 HE_MIN_PASSED=150
+export GSM_MIN_CORRECT=189 HE_MIN_PASSED=150
 bash tests/run_dev_regression.sh quality   # 两组模式对照与两项质量门禁
 bash tests/run_dev_regression.sh all       # cpu + gpu + quality
 ```
@@ -59,7 +59,7 @@ bash tests/run_dev_regression.sh all       # cpu + gpu + quality
 本机 RTX 3080 Ti、IQ3_XXS 历史基线如下。
 
 - Gate A 4608/13000：Parity 256/256 exact，Needle PASS
-- GSM8K-200：195/200（错题 [12,30,87,119,163]）
+- GSM8K-200：2026-12-20 严格最终答案评分重新校准为 189/200（旧 Gray M 二进制与 `ef920d3` 候选在同一新版评分器上均为 189/200，逐题得分、预测、诊断答案和 token 数一致）。此前宽松评分 195/200（错题 [12,30,87,119,163]）作为历史记录保留。
 - HumanEval-164：150/164
 - IQ 非零 STACK：0；Blackwell 非零 STACK：27（历史基线）
 
@@ -75,6 +75,7 @@ bash tests/run_dev_regression.sh all       # cpu + gpu + quality
   跑完记得停服务。
 - `check_ple_profile.py` 是日志对比器，没有现成日志时先用 `--profile-step`
   分别跑 RAM/direct 生成两份日志再比对。
+- `check_iq_resume_cancel.py <候选 IQ 二进制> <含模型与 tokenizer 的仓库路径>` 在独占 GPU 下验证 PF4096/8192 的 8K、32K、128K、256K 首块取消与同进程恢复，以及三模式固定种子 RNG 续接（含重置 offset 负对照）。它独占创建 `logs/acceptance.jsonl`，重复执行请为旧证据保留独立名称。逐阶段相同 prompt 和 RNG offset 的重放应一致，连续与分段生成可能存在数值路径差异，另行记录。
 
 ## 失败定位顺序
 
