@@ -1753,7 +1753,7 @@
       tele: null,
       online: null,
       stream: null,          // { convId, nodeId, ctrl, ... }
-      queue: [],             // [{ convId, text, atts, search }]
+      queue: [],             // [{ convId, text, atts, imgs, vids, search, mediaBackup }]
       attachments: [],       // pending composer attachments
       images: [],            // pending composer images (data URLs, vision engines only)
       videos: [],             // pending composer videos (data URLs)
@@ -3449,7 +3449,7 @@
       return ok;
     }
 
-    async function sendUserTurn(c, text, atts, useSearch, parentId, imgs, vids) {
+    async function sendUserTurn(c, text, atts, useSearch, parentId, imgs, vids, mediaBackup) {
       if (isBusy()) return;
       ensureSaved(c);
       closeSlash();
@@ -3468,11 +3468,11 @@
         const ok = await runSearch(c, u, a);
         if (!ok || !WS.convs[c.id]) { setTimeout(dispatchQueue, 0); return; }
       }
-      await generate(c, a);
+      await generate(c, a, mediaBackup);
     }
 
     let liveTimer = 0;
-    async function generate(c, a) {
+    async function generate(c, a, mediaBackup) {
       const parent = c.nodes[a.parentId];
       const messages = buildMessages(c, pathTo(c, parent.id));
       const greedyOnly = state.server.samplingEnabled === false;
@@ -3588,12 +3588,12 @@
         else {
           a.error = String((err && err.message) || err || 'Network error');
           a.errorNoRetry = !!(err && err.noRetry);
-          // restore media to the composer so a retry/resend keeps the attachments
-          if (state._mediaBackup) {
-            state.attachments = state._mediaBackup.atts;
-            state.images = state._mediaBackup.imgs;
-            state.videos = state._mediaBackup.vids;
-            state._mediaBackup = null;
+          // Restore this send's media only into an unused composer in the same chat.
+          if (mediaBackup && curConv() === c && !input.value &&
+              !state.attachments.length && !state.images.length && !state.videos.length) {
+            state.attachments = mediaBackup.atts;
+            state.images = mediaBackup.imgs;
+            state.videos = mediaBackup.vids;
             renderAttachments();
             updateContext();
             updateComposerState();
@@ -3603,7 +3603,6 @@
         if (S.raf) { cancelAnimationFrame(S.raf); clearTimeout(S.raf); }
         clearInterval(liveTimer);
         state.stream = null;
-        if (!a.error) state._mediaBackup = null;
         if (S.thinkStart && !S.thinkEnd) S.thinkEnd = S.tLast || performance.now();
         if (S.thinkStart) { a.thinkSec = Math.round((S.thinkEnd - S.thinkStart) / 100) / 10; a.thinkTok = S.thinkDeltas; }
         if (!a.error) {
@@ -3667,7 +3666,7 @@
       renderQueue();
       const c = WS.convs[q.convId] || (WS.draft && WS.draft.id === q.convId ? WS.draft : null);
       if (!c) { dispatchQueue(); return; }
-      sendUserTurn(c, q.text, q.atts, q.search, null, q.imgs, q.vids);
+      sendUserTurn(c, q.text, q.atts, q.search, null, q.imgs, q.vids, q.mediaBackup);
     }
     $('#queueSendNow').addEventListener('click', () => {
       if (state.searchCtrl) state.searchCtrl.abort();
@@ -3726,8 +3725,8 @@
       const imgs = state.images.map(a => ({ name: a.name, size: a.size, dataUrl: a.dataUrl }));
       const vids = state.videos.map(a => ({ name: a.name, size: a.size, dataUrl: a.dataUrl }));
       if (!text && !atts.length && !imgs.length && !vids.length) return;
-      // keep a backup so a failed send can restore the media to the composer
-      state._mediaBackup = { atts: cloneJSON(atts), imgs: cloneJSON(imgs), vids: cloneJSON(vids) };
+      // Keep the original composer entries, including their removal IDs, with this send.
+      const mediaBackup = { atts: state.attachments, imgs: state.images, vids: state.videos };
       const c = curConv() || (WS.draft = newConv(null));
       input.value = '';
       state.attachments = [];
@@ -3738,13 +3737,13 @@
       closeSlash();
       if (isBusy()) {
         ensureSaved(c);
-        state.queue.push({ convId: c.id, text, atts, imgs, vids, search: state.webSearch });
+        state.queue.push({ convId: c.id, text, atts, imgs, vids, search: state.webSearch, mediaBackup });
         renderQueue();
         updateComposerState();
         renderSidebar();
         return;
       }
-      sendUserTurn(c, text, atts, state.webSearch, null, imgs, vids);
+      sendUserTurn(c, text, atts, state.webSearch, null, imgs, vids, mediaBackup);
     }
 
     /* ---------- Attachments ---------- */
