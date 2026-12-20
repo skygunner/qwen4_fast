@@ -35,10 +35,23 @@ def check_not_validated_out(binary, args, timeout=60):
     Any 'ERROR:' on stderr is a validation rejection, whatever its
     wording -- never enumerate substrings here."""
     r = run(binary, args, timeout=timeout)
+    assert r.returncode in (0, 1), (args, r.returncode, r.stderr[-500:])
     assert "ERROR:" not in r.stderr, r.stderr[-500:]
+    if r.returncode:
+        assert r.stderr.strip(), (args, "silent failure after validation")
 
 
 def check(binary):
+    if "metal" in os.path.basename(binary):
+        # The invalid size keeps these probes pre-init even on a binary ignoring sampling.
+        for flags in (["--allow-sampling"], ["--temp", "0.5"], ["--temp=0.5"], ["--temp", "0x"],
+                      ["--top-p", "0.9"], ["--top-k=20"], ["--seed", "42"], ["--min-p", "0.1"],
+                      ["--presence-penalty", "1"], ["--frequency-penalty", "1"],
+                      ["--repetition-penalty", "1.2"]):
+            check_rejected(binary, [*flags, "--max-seq", "0"], "greedy decoding only")
+        check_rejected(binary, ["--temp", "0", "--max-seq", "0"], "--max-seq must be positive")
+        check_rejected(binary, ["--stop-ids", "12x"], "malformed token id")
+
     with tempfile.TemporaryDirectory() as td:
         empty_file = os.path.join(td, "empty.txt")
         open(empty_file, "w").close()

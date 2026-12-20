@@ -8,6 +8,7 @@
 #include <mach/mach.h>
 #include <cstdio>
 #include <cstdlib>
+#include <cerrno>
 #include <cstring>
 #include <cstdint>
 #include <cmath>
@@ -763,7 +764,10 @@ struct Qwen4MetalEngine {
                         sys_wired / 1073741824.0, sys_comp / 1073741824.0,
                         sys_active / 1073741824.0, sys_free_inact / 1073741824.0,
                         target_budget / 1073741824.0);
-            size_t avail_for_exp = (target_budget > total_wired_bytes) ? (size_t)(target_budget - total_wired_bytes) : 0;
+            // The per-layer locations and optional profile counters are allocated after placement.
+            const size_t metadata = NUM_LAYERS * NUM_EXPERTS * (sizeof(ColdExpertCache::ExpLoc) + sizeof(uint32_t));
+            const size_t fixed_bytes = total_wired_bytes + metadata;
+            size_t avail_for_exp = (target_budget > fixed_bytes) ? (size_t)(target_budget - fixed_bytes) : 0;
 
             // Load hot-expert profile order
             std::vector<std::pair<int, int>> order;
@@ -811,8 +815,14 @@ struct Qwen4MetalEngine {
                     (avail_for_exp * 8 / 10) / stage_stride,
                     ((size_t)(max_buf_bytes * 7 / 8)) / stage_stride
                 );
+                // A prefill batch can pin every expert in one layer at once.
+                if (max_safe_slots < NUM_EXPERTS) {
+                    std::fprintf(stderr, "[Metal] Insufficient memory for cold experts: %d safe slots, need %d. Reduce --max-seq or free memory.\n",
+                                 max_safe_slots, NUM_EXPERTS);
+                    std::exit(1);
+                }
                 int req_slots = (cold_lru_slots_opt > 0) ? cold_lru_slots_opt : 1536;
-                stage_slots = std::max(256, std::min(req_slots, max_safe_slots));
+                stage_slots = std::clamp(req_slots, NUM_EXPERTS, max_safe_slots);
                 stage_bytes = (size_t)stage_slots * stage_stride;
                 exp_stage = alloc_shared(stage_bytes);
                 cold_cache.init(model_path, reinterpret_cast<uint8_t*>(exp_stage.contents), stage_stride, stage_slots);
@@ -1787,17 +1797,23 @@ struct Qwen4MetalEngine {
         if (is_stop(tok) || max_new <= 1) { dec_sec = 1e-9; return out; }
 
         double td0 = now_sec();
-        while ((int)out.size() < max_new && cur_pos + 1 < max_seq) {
+        decode_nospec(out, max_new, stop_ids, stream_tokens);
+        dec_sec = now_sec() - td0;
+        return out;
+    }
+
+    void decode_nospec(std::vector<int64_t>& out, int max_new, const std::vector<int64_t>& stop_ids,
+                       bool stream_tokens) {
+        int64_t tok = out.back();
+        while ((int)out.size() < max_new && max_seq - cur_pos > 1) {
             bool sparse = (cur_pos + 1 > 2051);
             forward_target(&tok, 1, false, sparse, cur_pos, true);
             tok = reinterpret_cast<const int64_t*>(b_out_ids.contents)[0];
             cur_pos += 1;
             out.push_back(tok);
             if (stream_tokens) { std::printf("T %lld\n", (long long)tok); std::fflush(stdout); }
-            if (is_stop(tok)) break;
+            if (std::find(stop_ids.begin(), stop_ids.end(), tok) != stop_ids.end()) break;
         }
-        dec_sec = now_sec() - td0;
-        return out;
     }
 
     std::vector<int64_t> generate_spec(
@@ -1830,7 +1846,7 @@ struct Qwen4MetalEngine {
         int pl_win = 16;
         int64_t draft_blk[128], verify_ids[128];
 
-        while ((int)out.size() < max_new && cur_pos + 8 < max_seq) {
+        while ((int)out.size() < max_new && max_seq - cur_pos > 8) {
             int T = 8;
             bool got_lookup = false;
             if (use_prompt_lookup && hist.size() >= 4) {
@@ -1843,9 +1859,9 @@ struct Qwen4MetalEngine {
                         if (match_len >= 8 && avail >= 32)       pl_win = std::max(pl_win, std::min(64, max_verify_T));
                         else if (match_len >= 5 && avail >= 16)  pl_win = std::max(pl_win, std::min(32, max_verify_T));
                         int cap_win = std::min(pl_win, max_verify_T);
-                        if      (cap_win >= 64 && avail >= 24 && rem_new >= 24 && cur_pos + 64 < max_seq) T = 64;
-                        else if (cap_win >= 32 && avail >= 12 && rem_new >= 12 && cur_pos + 32 < max_seq) T = 32;
-                        else if (cap_win >= 16 && avail >= 6  && rem_new >= 6  && cur_pos + 16 < max_seq) T = 16;
+                        if      (cap_win >= 64 && avail >= 24 && rem_new >= 24 && max_seq - cur_pos > 64) T = 64;
+                        else if (cap_win >= 32 && avail >= 12 && rem_new >= 12 && max_seq - cur_pos > 32) T = 32;
+                        else if (cap_win >= 16 && avail >= 6  && rem_new >= 6  && max_seq - cur_pos > 16) T = 16;
                         else T = 8;
                         draft_blk[0] = anchor;
                         for (int k = 1; k < T; ++k) {
@@ -1903,6 +1919,10 @@ struct Qwen4MetalEngine {
             }
             if (stopped) break;
             anchor = verify_ids[n_acc - 1];
+        }
+        // The minimum draft no longer fits. Continue from the last committed state.
+        if ((int)out.size() < max_new && max_seq - cur_pos <= 8 && !is_stop(out.back())) {
+            decode_nospec(out, max_new, stop_ids, stream_tokens);
         }
         dec_sec = now_sec() - td0;
         avg_accept = (steps > 0) ? ((double)total_acc / steps) : 1.0;
@@ -2137,16 +2157,6 @@ struct Qwen4MetalEngine {
     }
 };
 
-static std::vector<int64_t> parse_i64_csv(const std::string& s) {
-    std::vector<int64_t> v;
-    std::stringstream ss(s);
-    std::string item;
-    while (std::getline(ss, item, ',')) {
-        if (!item.empty()) v.push_back(std::stoll(item));
-    }
-    return v;
-}
-
 int main(int argc, char** argv) {
     std::string model_path   = "./models_hf/iq3_xxs/qwen4_iq.q4iq";
     std::string ple_path     = "./models_hf/iq3_xxs/Qwen4-35B-A3B-ngram-IQ4_NL.gguf";
@@ -2168,6 +2178,7 @@ int main(int argc, char** argv) {
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
+        const auto flag = a.substr(0, a.find('='));
         auto next = [&]() -> std::string { return (i + 1 < argc) ? argv[++i] : ""; };
         if      (a == "--model")           model_path   = next();
         else if (a == "--ple-gguf")        ple_path     = next();
@@ -2197,6 +2208,18 @@ int main(int argc, char** argv) {
             else if (km == "int8") kv_mode = 1;
             else if (km == "int4") kv_mode = 2;
             else                   kv_mode = -1;
+        } else if (flag == "--temp" || flag == "--temperature" || flag == "--allow-sampling" ||
+                   flag == "--top-p" || flag == "--top-k" || flag == "--seed" || flag == "--min-p" ||
+                   flag == "--presence-penalty" || flag == "--frequency-penalty" || flag == "--repetition-penalty") {
+            if (flag == "--temp" || flag == "--temperature") {
+                const auto value = (a == flag) ? next() : a.substr(flag.size() + 1);
+                char* end = nullptr;
+                errno = 0;
+                const double temp = std::strtod(value.c_str(), &end);
+                if (!value.empty() && end == value.c_str() + value.size() && errno == 0 && temp == 0.0) continue;
+            }
+            std::fprintf(stderr, "ERROR: %s is unsupported on Metal (greedy decoding only, --temp 0)\n", flag.c_str());
+            return 1;
         }
     }
 
@@ -2238,6 +2261,8 @@ int main(int argc, char** argv) {
         return 1;  // load_cli_prompts already reported the open failure
     }
 
+    std::vector<int64_t> stop_ids;
+    if (!parse_token_ids(stop_str, stop_ids)) return 1;
     Qwen4MetalEngine eng;
     eng.df_vocab_limit = df_vocab;
     eng.cold_lru_slots_opt = cold_lru_slots;
@@ -2245,10 +2270,9 @@ int main(int argc, char** argv) {
     if (!dump_prof.empty()) eng.enable_expert_profiler();
     if (profile_step) eng.profile_step_latency();
 
-    auto stop_ids = parse_i64_csv(stop_str);
-
     if (serve_stdin) {
         std::vector<int64_t> w_ids = {9707, 1879};
+        if (eng.max_seq == 1) w_ids.resize(1);
         double wp = 0.0, wd = 0.0, wa = 1.0;
         eng.generate_nospec(w_ids, 4, stop_ids, wp, wd, false);
         if (eng.has_dflash) eng.generate_spec(w_ids, 8, stop_ids, true, wp, wd, wa, false);
@@ -2267,21 +2291,27 @@ int main(int argc, char** argv) {
                 std::fflush(stdout);
                 continue;
             }
-            auto req_prompt = parse_i64_csv(req_ids_str);
+            std::vector<int64_t> req_prompt, req_stops;
+            if (!parse_token_ids(req_ids_str, req_prompt) ||
+                (req_stops_str != "-" && !parse_token_ids(req_stops_str, req_stops))) {
+                std::printf("ERR invalid_token_id\n");
+                std::fflush(stdout);
+                continue;
+            }
             if (req_prompt.empty()) {
                 std::printf("ERR empty_prompt\n");
                 std::fflush(stdout);
                 continue;
             }
-            int avail = eng.max_seq - (int)req_prompt.size() - 16;
-            if (avail < 1) {
+            if (req_prompt.size() + 16 >= (size_t)eng.max_seq) {
                 std::printf("ERR prompt_too_long %zu %d\n", req_prompt.size(), eng.max_seq);
                 std::fflush(stdout);
                 continue;
             }
+            const int avail = eng.max_seq - (int)req_prompt.size() - 16;
             if (req_max_new < 1) req_max_new = 1;
             if (req_max_new > avail) req_max_new = avail;
-            auto req_stops = (req_stops_str == "-") ? stop_ids : parse_i64_csv(req_stops_str);
+            if (req_stops_str == "-") req_stops = stop_ids;
             double pf_s = 1e-9, dec_s = 1e-9, avg_acc = 1.0;
             std::vector<int64_t> out;
             if (req_mode == "nospec" || !eng.has_dflash) {
