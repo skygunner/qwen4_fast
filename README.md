@@ -4,9 +4,9 @@
 
 ### Qwen4-35B-A3B, compiled for your machine.
 
-[FastCache fork / 中文说明](readme-fork.md) · [Gray K changelog / 更新记录](CHANGELOG.md) · [INT8 KV streaming / 灰度指南](docs/kv-gray-i.md)
+[FastCache fork / 中文说明](readme-fork.md) · [Gray M changelog / 更新记录](CHANGELOG.md) · [Validation / 验收](benchmarks/gray-m/checks.txt) · [INT8 KV streaming / 灰度指南](docs/kv-gray-i.md)
 
-One line installs a native build for your NVIDIA GPU or Mac, tuned to balance speed with quality.
+For the FastCache Gray M prerelease, use the IQ binary and server source from the same release tag. Verify the archive against `SHA256SUMS.txt` before unpacking. The standard quickstart below follows the upstream installation channel.
 
 [![Release](https://img.shields.io/github/v/release/chenwainuo/qwen4_fast?label=release&color=0ea5e9)](https://github.com/chenwainuo/qwen4_fast/releases/latest)
 [![License](https://img.shields.io/badge/license-Apache%202.0-22c55e)](LICENSE)
@@ -36,7 +36,7 @@ irm https://raw.githubusercontent.com/skygunner/qwen4_fast/main/deploy.ps1 | iex
 
 ### Why `qwen4_fast`?
 
-- **Speculative decoding** Native 5-layer `DFlash2` block-diffusion drafting + `SamLookup` Suffix Automaton burst editing, plus mathematically exact speculative sampling (`temperature`, `top_p`, `top_k`, `seed`).
+- **Speculative decoding** Native 5-layer `DFlash2` block-diffusion drafting + `SamLookup` Suffix Automaton burst editing, plus target sampling and speculative verification within the raw Top-64 candidates (`temperature`, `top_p`, `top_k`, `seed`). Penalties are applied within that set. See [CUDA sampling contract](docs/sampling.md).
 - **One Repo, Every Consumer Tier (8 GB to 48 GB + Mac):** Blackwell `sm_120a` `NVFP4+MXFP6` with exact BF16 `lm_head` and Wave 23.4 `cuBLASLt` + `W4A8`/`W4A4` prefill (up to `31.3K–37.7K tok/s` even at `400 W`), **4-bit `Unsloth UD-IQ4_XS`** default on `24–48 GB` cards (`100%` experts in 24 GB VRAM), `GSQ-RCO-IQ3_XXS` on `12–16 GB` and **`8 GB`** GPUs (Wave 12.5 hybrid CPU AVX2+PCIe cold-expert co-execution hitting `154.4–176.4 tok/s` on RTX 3070 8 GB), and Apple Silicon **Metal 3.1** with NVMe-streamed PLE + pre-warmed `1,536`-slot LRU (`16 GB+`).
 - **Up to `1M` Context on a Single Card:** Native **QSA Top-2048 Sparse Attention** keeps `30/40` Gated DeltaNet layers fixed-state in FP32 and compresses the `10` KV layers (`BF16` / `FP8` / `INT8` / `INT4`) with 100% 50%-depth Needle-in-a-Haystack retrieval.
 - **Built for Daily Local Coding:** `<1s` warm background daemon, localhost-only by default, persistent Bearer auth + Tailscale QR for mobile PWA, and non-destructive setup for OpenCode, Claude Code, Codex CLI, Pi, Hermes, and Cline.
@@ -326,7 +326,7 @@ For Linux CUDA IQ deployments, see [PLE RAM and direct I/O options](docs/ple/REA
 - **[Third-Party UIs (`docs/THIRD_PARTY_UIS.md`)](docs/THIRD_PARTY_UIS.md)** — Connect Strata Desktop, Unsloth Studio, Cherry Studio, Open WebUI, Chatbox, or any OpenAI / Anthropic client to `http://127.0.0.1:8080/v1`.
 - **[Troubleshooting (`docs/TROUBLESHOOTING.md`)](docs/TROUBLESHOOTING.md)** — `qwen4 doctor`, `hf_xet` downloads, CUDA runtime libs, 12 GB VRAM / WSL2 RAM tips, 16 GB Mac memory headroom, and client integration fixes.
 - **[Safety & Security (`docs/SAFETY.md`)](docs/SAFETY.md)** — Localhost defaults, `--phone` Bearer auth, non-destructive config backups, weight provenance, and agentic tool execution boundaries.
-- **[Agent & Developer Guide (`AGENTS.md`)](AGENTS.md)** — Engine architecture (`sm_120a`, `sm_80..120`, Metal 3.1), build commands, and strict Gate A (`0`-diff) / Gate B verification rules.
+- **[Engine regression matrix](tests/REGRESSION.md)** — Greedy parity, quality checks and build verification.
 - **[Apple Silicon Metal Spec (`MAC_METAL_SPEC.md`)](MAC_METAL_SPEC.md)** · **[Engineering Report (`BENCHMARK_REPORT.md`)](BENCHMARK_REPORT.md)** · **[简体中文文档 (`docs/lang/README.zh-CN.md`)](docs/lang/README.zh-CN.md)**
 
 ---

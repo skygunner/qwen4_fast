@@ -1,5 +1,25 @@
 # FastCache 更新记录 / Changelog
 
+## Gray M · 2026-12-20 · 预发布
+
+请同时更新 IQ 二进制和同一标签的服务源码。沿用现有权重、tokenizer 和启动参数。保留旧二进制与 Gray L 源码即可回退。预发布包请从 Releases 手动下载，按平台和 cuBLAS 主版本选择，并校验 `SHA256SUMS.txt`。
+
+### 用户可见的修复
+
+- **上下文尾部**。当剩余空间放不下整块草稿时，IQ 和 Metal 切换到逐 token 解码。旧版 IQ 在只剩两个槽时能提早一个 token 结束。图片请求被拒后，下一轮不会继承先前的图片。
+- **工具调用**。Chat、Messages 和 Responses 对不完整或未声明的调用保留原文和停止原因。Responses 修复历史调用、推理项顺序及异常后的请求计数。详见[工具调用契约](docs/tool-call-contract.md)。
+- **思考与计时**。循环守卫在输出边界触发时保留已生成 token。回答预留可独立生效。阶段统计区分计时、未计时和注入 token。详见[计量说明](docs/api-usage-timings.md)。
+- **诊断与配置**。启动日志不再记录完整命令行。此前使用命令行密钥的用户请检查旧日志的访问权限，必要时轮换密钥。配置更新保留旧备份，拒绝覆盖无法解析的配置。多文件升级失败时尝试回滚。
+- **评测与数据**。拒绝空输出、缺失请求和仅前缀匹配。运行生成的 Python 需要 Linux Bubblewrap，详见[隔离要求](docs/SAFETY.md)。GGUF 打包会校验输入并在成功后原子替换。训练会先保存初始候选，训练输出目录需为空或尚未创建。Web 基准保留既有实测记录，区分采样与贪心结果。
+
+CUDA 的惩罚和过滤仍在[原始 Top-64](docs/sampling.md)内进行。Metal 仅支持贪心。图片输入使用 Chat Completions。
+
+[候选构建的验收记录](benchmarks/gray-m/checks.txt) · [复跑说明](tests/REGRESSION.md)
+
+### English
+
+Upgrade the IQ binary and server source together. Gray M finishes short speculative tails one token at a time, keeps malformed tool calls as ordered text, and reports missing phase timing explicitly. This release also protects configuration backups, validates GGUF extents before publishing packed weights and isolates generated Python during offline evaluation. The CUDA sampling candidate limit remains 64. See the tagged release for package checksums, platform coverage and rollback steps.
+
 ## Gray L · 2026-12-19 · 预发布
 
 **请同时更新 IQ 二进制与同标签的服务代码。** 本版包含 Gray K 之后的引擎正确性修复、上游 12-18 同步与服务的可观测性改进。保留模型权重、tokenizer 与既有启动参数。
@@ -26,11 +46,11 @@
 ### 包与验证
 
 - Linux 预编译包要求 GLIBC 2.34 / GLIBCXX 3.4.30 及以上，按 cuBLAS 主版本选 cu12 或 cu13。cu13 包保留已知 `k_moe_gu_silu_q8_pf<12>` 8 字节栈例外（默认优化，与 Gray K 相同）。
-- Linux：服务单测 271 项通过（`tests/` 237 + thinking-budget 34）；与 Gray K 的逐 token 对照与长上下文口令检索将随 GPU 空闲补录并更新本页。Windows：参数冒烟与 cuobjdump 架构/资源审计通过，GPU 推理未实测（构建机为 AMD 显卡）。
+- Linux 的 [CI](https://github.com/skygunner/qwen4_fast/actions/runs/50498377097) 收集 271 项测试，其中 9 项跳过。Gray K 与 Gray L 在 RTX 3080 Ti 上按 cu12、cu13 分别对照，均为 36/36 条输出逐 token 一致，261454 token 口令检索命中且后续两次复用前缀。Windows 参数冒烟与 cuobjdump 架构检查通过，GPU 推理未实测。
 
 ### English
 
-Upgrade both the binary and the tagged server source. The engine now produces token-identical prefill across prefix-cache hits and misses (consistent projection shapes, tails, window splits, draft alignment; DFlash drafting is draft-K/V independent) and prints a `version:` identity line at startup — both Linux and Windows packages are stamped. The server reports per-request usage/timings truth, corrects two-phase accounting (`reprefill_ms`), enforces a tool-call contract (only declared functions are structured; everything else passes through as text with `[warn]` visibility), mirrors all diagnostics — including engine stderr — to `./logs/` by default, and adds `/v1/responses` truncation reporting, the `max_tokens` alias, exact sampling penalties with a thinking-loop guard, and the 12-18 upstream sync. Linux GPU parity against Gray K and long-context checks will be recorded once the GPU is free; Windows GPU inference remains untested (AMD build host).
+Upgrade both the binary and the tagged server source. The engine now produces token-identical prefill across prefix-cache hits and misses (consistent projection shapes, tails, window splits, draft alignment; DFlash drafting is draft-K/V independent) and prints a `version:` identity line at startup — both Linux and Windows packages are stamped. The server reports per-request usage/timings truth, corrects two-phase accounting (`reprefill_ms`), enforces a tool-call contract (only declared functions are structured; everything else passes through as text with `[warn]` visibility), mirrors all diagnostics — including engine stderr — to `./logs/` by default, and adds `/v1/responses` truncation reporting, the `max_tokens` alias, penalties within the raw Top-64 candidates and a thinking-loop guard, and the 12-18 upstream sync. On Linux, both cu12 and cu13 matched Gray K on 36/36 output streams and retrieved the passkey at 261454 input tokens. Windows GPU inference remains untested.
 
 ## Gray K · 2026-12-16 · 预发布
 

@@ -4,9 +4,11 @@
 
 已有原版 GGUF 的用户可参考 [CUDA IQ 直接加载指南](docs/gguf-live.md)，省去主干 Q4IQ 转换。
 
-## Gray K 灰度测试
+## Gray M 灰度测试
 
-[Gray K](CHANGELOG.md) 需要同时更新 IQ 引擎、启动脚本和服务代码。10 个 IQ 启动脚本沿用 4 个前缀槽和 16384 思考预算。
+[Gray M](CHANGELOG.md) 修复投机解码在上下文尾端提前结束、截断工具调用、守卫中断后的计量和日志记录完整启动命令等问题。请同时更新 IQ 引擎与同一标签的服务代码，保留现有模型及 tokenizer。根目录的 IQ 示例沿用 4 个前缀槽和 16384 思考预算。
+
+升级前保留旧二进制和服务源码。根据本机 cuBLAS 主版本选择 cu12 或 cu13，校验发布页的 `SHA256SUMS.txt` 和包内 `binary.sha256`。更新后核对首行版本、`/health` 和 `/v1/telemetry`。若需回退，恢复两者并按旧参数重新启动。详见[本轮验收](benchmarks/gray-m/checks.txt)。
 
 CUDA IQ 的 INT8 窗口达到 65536 token 时，KV Streaming 默认每层在显存中驻留 65536 token，主存保存完整历史。长窗口可为专家腾出显存，恰好 64K 时反而增加开销。用 `--kv-resident 0` 关闭并重启。见[验证和回退步骤](docs/kv-gray-i.md)与[本版验证](benchmarks/kv-gray-k/checks.txt)。
 
@@ -45,6 +47,8 @@ tools/build_iq.sh /tmp/eng     # 自定义输出路径
 ## 交给你的 Agent 安装配置
 
 把 [install.md](install.md) 交给 Agent，告诉它「请按这份说明安装 FastCache，先确认模型位置、端口和监听地址，再启动并验证」。已有模型可以直接复用。请检出本仓库的 `dev` 分支，并按 [部署机硬件重新构建](install.md#3-按部署机的-cpu-和-gpu-重新构建)。
+
+通用 `main/install.sh` 和 `main/deploy.ps1` 面向上游兼容的稳定安装流程。灰度预发布的 Linux/Windows CUDA 12.8、13.x IQ 包使用各自的资产命名。灰度测试请检出相应发布 tag，核对该发布的 `SHA256SUMS.txt`，按所用 CUDA 运行时和平台选包，再使用同一 tag 的 `tools/serve.py`。启动日志应同时核对引擎版本与服务源码版本。
 
 ## 示例与推荐配置
 
@@ -101,7 +105,7 @@ QWEN4_MODELS_DIR="$HOME/.qwen4_fast/models" \
 ## 工具调用契约
 
 只有请求声明过的函数名才会被结构化成 tool call；未声明 tools、函数名不在声明集、
-解析失败的块一律按原文透传进 content（finish_reason 仍为 stop），并打计数器与
+解析失败或截断的块按原位置透传进 content，保留实际停止原因，并打计数器与
 `[warn]` 行。详见 [docs/tool-call-contract.md](docs/tool-call-contract.md)。
 
 ## 常用参数
@@ -113,7 +117,7 @@ QWEN4_MODELS_DIR="$HOME/.qwen4_fast/models" \
 | 服务 `--host`、`--port` | `127.0.0.1`、`8080` | 脚本用 `QWEN4_HOST`、`QWEN4_PORT` 覆盖。监听 `0.0.0.0` 必须设置 `QWEN4_API_KEY` |
 | 服务 `--track`、`--mode` | `auto`、`hybrid` | 示例指定 `iq3_xxs`。可用 `nospec` 对照关闭投机解码的表现 |
 | `--kv-resident` | INT8 且 `--max-seq >= 65536` 时为 `65536`，其余为 `0` | 每层 GPU 驻留 token 数，须为 4 的倍数且不超过 `--max-seq`。`0` 关闭，显存紧张可对照 `16384` |
-| `--prefix-cache-slots` | `0`，关闭 | 可选 0–32。根目录启动脚本设为 4，带 DFlash2 时每槽约占 73 MiB 锁页内存。`--no-prefix-cache` 关闭 |
+| `--prefix-cache-slots` | 服务端 `-1` 自动选择 | 后端支持时默认 4 槽，显式 `0` 关闭。带 DFlash2 时每槽约占 73 MiB 锁页内存。 |
 | `--pf-chunk` | 自动，12 GB 档通常为 4096 | 可指定 4096 或 8192。多轮对话优先试 4096，长输入可对比 8192 |
 | `--ple-io` | `ram` | `direct` 减少内存占用，速度受存储影响 |
 | `--ple-direct-cache` | Direct 下 262144 行，可选上限 524288 行 | 设为 0 关闭行缓存，与前缀缓存独立。重复长输入工作集较大时可显式设 524288（FIFO 不变）。IQ4_NL 行数据约 36 MiB，不含索引 |
@@ -124,7 +128,9 @@ QWEN4_MODELS_DIR="$HOME/.qwen4_fast/models" \
 
 看日志时，`[prefix-cache] reused` 表示复用的 token 数，`prefilled` 表示本轮实际处理量。Direct 示例还会把日志保存到 `./logs/`。
 
-**日志镜像**　服务进程自己会把 stdout/stderr 镜像到 `./logs/serve-<port>-<时间戳>.log`（启动头含 pid、UTC 时间、完整 argv；引擎子进程的 stderr 诊断以 `[engine-err]` 前缀同样入镜像）。不经启动脚本直接跑也都有日志。`--log-file <路径>` 改路径，`--no-log-file` 关闭；打不开文件只降级警告、不影响服务。与启动脚本的 `tee` 叠加会双份留存，无害。
+**日志镜像**　服务将诊断写入 `./logs/serve-<port>-<时间戳>.log`，只记录必要的启动选项，不记录完整命令行。引擎 stderr 带 `[engine-err]` 前缀。`--log-file <路径>` 改路径，`--no-log-file` 或 `--log-file ""` 关闭镜像。外部 `tee` 仍可独立写入。引擎或第三方程序的自有输出可能含敏感信息，请限制日志访问。
+
+**采样与计时**　CUDA 的采样和惩罚只作用于原始分数最高的 64 个 token。`top_k=0` 或大于 64 时仍受此限制。Metal 仅支持贪心。多阶段回复的计时覆盖、守卫触发与 token 计数见 [API 说明](docs/api-usage-timings.md)。
 
 **多模态复用**　建议开启至少两个槽位。首次图片之前有完整的预填充分块时，引擎可以保留一份图前检查点。重复发送同一图片可复用跨图检查点。换图、更改视频帧或视觉位置时，只有变化前的匹配前缀可复用。检查点依赖当前会话仍有效的 KV，无法同时保留任意分叉。
 

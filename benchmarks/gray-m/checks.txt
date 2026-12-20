@@ -1,0 +1,118 @@
+Gray M pre-tag candidate | 2026-12-20 | Linux RTX 3080 Ti | IQ3_XXS + IQ4_NL PLE
+Compared with Gray L source 798b15c. CUDA 12.8.61 IQ. Release archive checks are reported separately.
+Local test excerpts. Machine paths, prompts, private answers and credentials omitted.
+See tests/REGRESSION.md for the protocol and model options.
+
+[cpu-final-check/unittest.log]
+Ran 329 tests in 4.957s
+OK (skipped=1)
+
+[budget-final.log]
+Ran 34 tests in 15.160s
+OK (skipped=1)
+
+[pack-test-normal.log]
+Ran 11 tests in 0.009s
+OK
+
+[pack-test.log]
+Ran 11 tests in 0.012s
+OK
+
+[compare.log]
+PASS 36/36 streams, 4608 IDs, 261454-token retrieval and two prefix hits
+
+[tail.log]
+PASS both: 9 context boundaries
+PASS hybrid-both: 9 context boundaries
+PASS stdin: 16 reserved slots and recovery after rejected requests
+
+[tail-sampled.log]
+PASS both: 9 context boundaries
+PASS hybrid-both: 9 context boundaries
+PASS stdin: 16 reserved slots and recovery after rejected requests
+
+[topk.log]
+PASS (failures=0)
+
+[topk-race.log]
+RACE-BATCH PASS
+
+[gpu-final/parity.log]
+PASS 11 PF4096/PF8192 pairs including repeat and append
+
+[gpu-final/prefix.log]
+PASS cache-off parity reference (4 streams)
+PASS cache-on parity + exact counts [(0, 9000), (8192, 808), (8192, 872), (8192, 808), (0, 9000)]
+PASS exact-multiple parity + counts [(0, 8192), (4096, 4096), (8192, 140), (4096, 4096), (0, 4096), (0, 4096), (4096, 140)]
+
+[gpu-final/kv.log]
+PASS: exact INT8 KV parity for 21 requests and exact prefix-cache counts
+
+[gpu-final/ple.log]
+PASS ['implicit RAM']: None, 9 matching streams
+PASS ['--ple-io', 'ram', '--no-ple-prefetch', '--ple-direct-cache', '0']: None, 9 matching streams
+PASS ['--ple-io', 'direct']: (262144, 'on'), 9 matching streams
+PASS ['--debug=true', '--ple-prefetch', '--ple-direct-cache', '262144', '--ple-io', 'direct']: (262144, 'on'), 9 matching streams
+PASS ['--debug=false', '--no-ple-prefetch', '--ple-io', 'direct']: (262144, 'off'), 9 matching streams
+PASS ['--ple-io', 'direct', '--ple-direct-cache', '524288']: (524288, 'on'), 9 matching streams
+PASS ['--ple-io', 'direct', '--ple-direct-cache', '0']: (0, 'on'), 9 matching streams
+PASS ['--ple-io', 'direct', '--ple-direct-cache', '0', '--no-ple-prefetch']: (0, 'off'), 9 matching streams
+PASS invalid options
+
+[gpu-final.status]
+PASS prefill-parity
+PASS prefix-cache
+PASS ple-defaults
+PASS kv-resident
+PASS vision-prefix
+PASS vision-rope
+SKIP draft-cache (needs --instrument probe binary; see REGRESSION.md)
+SKIP vision-cache (needs a temp vision server; see REGRESSION.md)
+SKIP ple-profile (needs generated ram/direct logs; see REGRESSION.md)
+RESULT: PASS
+
+[quality/gate-both.log]
+[PARITY]  256/256 exact match (0-DIFF PASS)
+[PARITY]  256/256 exact match (0-DIFF PASS)
+RESULT: PASS
+
+[quality/gate-hybrid-both.log]
+[PARITY]  256/256 exact match (0-DIFF PASS)
+[PARITY]  256/256 exact match (0-DIFF PASS)
+RESULT: PASS
+
+[quality/gsm.log]
+gsm8k IQ: 195/200, minimum 195 => PASS
+QUALITY GATE: PASS
+
+[quality/he.log]
+humaneval IQ: 150/164, minimum 150 => PASS
+QUALITY GATE: PASS
+
+[http-final.status]
+PASS real /health with vision
+PASS real auth/telemetry, raw candidate limit 64
+PASS sync /v1/chat/completions completion= 20
+PASS SSE /v1/chat/completions completion= 20
+PASS sync /v1/messages completion= 20
+PASS SSE /v1/messages completion= 20
+PASS sync /v1/responses completion= 20
+PASS SSE /v1/responses completion= 20
+PASS Responses explicit vision rejection
+PASS real Chat input_image alias
+PASS text after image
+PASS real HTTP vision cache red/blue/red and text repeats
+service exit 0
+PASS candidate HTTP smoke and log redaction
+
+[CUDA IQ compilation, cuobjdump and ptxas]
+Target    functions    nonzero stack    spills   resource changes vs same-toolchain baseline
+sm_86          711               0         0         0
+sm_89          711               0         0         0
+sm_120a        711              19        16         0
+
+The separate HTTP run covered the vision-cache case skipped by the GPU runner.
+No instrumented draft-cache run or separate PLE profile comparison in this matrix.
+Only sm_86 ran inference. No Windows NVIDIA, Metal or Blackwell hardware results are claimed.
+Raw Top-64 candidate selection is unchanged. See docs/sampling.md.

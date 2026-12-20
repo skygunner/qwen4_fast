@@ -4,7 +4,7 @@
 
 ### 为你的机器原生编译的 Qwen4-35B-A3B。
 
-一行命令即可为你的 NVIDIA 显卡或 Mac 安装原生引擎，兼顾速度与精度，并自动配置好 OpenCode。
+FastCache 用户请先阅读 [Gray M 更新记录](../../CHANGELOG.md)和[验收记录](../../benchmarks/gray-m/checks.txt)。预发布版请校验下载包，使用同一标签的 IQ 引擎与服务代码。下方一键安装教程使用上游安装渠道。
 
 [![Release](https://img.shields.io/github/v/release/chenwainuo/qwen4_fast?label=release&color=0ea5e9)](https://github.com/chenwainuo/qwen4_fast/releases/latest)
 [![License](https://img.shields.io/badge/license-Apache%202.0-22c55e)](../../LICENSE)
@@ -158,4 +158,4 @@ IQ3 等低比特模型在部分任务中可能反复思考并耗尽输出额度�
 - **[第三方 UI 接入指南 (`docs/THIRD_PARTY_UIS.md`)](../THIRD_PARTY_UIS.md)**
 - **[常见问题排查 (`docs/TROUBLESHOOTING.md`)](../TROUBLESHOOTING.md)**
 - **[安全与隐私说明 (`docs/SAFETY.md`)](../SAFETY.md)**
-- **[开发者与 Agent 指南 (`AGENTS.md`)](../../AGENTS.md)** · **[Apple Silicon Metal 架构规范 (`MAC_METAL_SPEC.md`)](../../MAC_METAL_SPEC.md)** · **[English README](../../README.md)**
+- **[引擎回归测试矩阵](../../tests/REGRESSION.md)** · **[Apple Silicon Metal 架构规范 (`MAC_METAL_SPEC.md`)](../../MAC_METAL_SPEC.md)** · **[English README](../../README.md)**
