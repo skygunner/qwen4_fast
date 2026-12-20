@@ -26,6 +26,13 @@
 | J | 文档与研究记录 | `1293ae1`/`39a37ba` P0-B.5，`7e6213f` P0-A.5 文档，`237aeb1` 部署文档 | 无运行行为 | `benchmarks/iq-p0b5/reference_projection.py --self-test`（需 numpy 的 venv） | 自测 PASS 行 |
 | K/L | 合并与上游同步 | `97c0fa0`+`92275c1` 上游合并，`a812c24`，`04b56fb` 等合并提交 | 把上游 28 提交并入 dev 并保留 fork 语义（零拷贝解析、严格 CSV），fork `main` 与上游镜像对齐 | 全矩阵（叠加后无副作用的证明）+ `gate-report` 证据 | GSM 195/200、HumanEval 150/164 与合并前逐题一致 |
 
+## Gray M 第二轮审计后的回归要求
+
+- 运行验收时请关闭 Python 优化模式。`python -O` 和 `PYTHONOPTIMIZE=1` 会移除部分断言，不能用于回归验收。
+- 评测前核对服务实际加载的模型、精度和上下文。流式协议异常要单独记录，不能把断流或错误事件算作模型完成。
+- 评分规则变化后，先用相同评分器复测基线，再选择质量阈值。历史成绩仅作历史记录。
+- 分阶段惩罚计数的 CPU 协议测试见 [test_sample_history.py](test_sample_history.py)。配套 CUDA 引擎需另做整模型验证，包括自然跨预算回答、强制闭合、前缀增量重试、固定 seed、非零输出惩罚和无惩罚对照。先完成贪心对拍及质量门禁，再发布。
+
 ## 一键运行
 
 ```bash

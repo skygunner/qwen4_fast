@@ -8,6 +8,12 @@ cd "$(dirname "$0")/.." || exit 2
 TIER="${1:-cpu}"
 PY="${PY:-.venv/bin/python}"
 if [[ $PY == .venv/bin/python && ! -x $PY ]]; then PY=python3; fi
+# Check the selected interpreter, including wrappers that inject -O or -OO.
+if ! debug=$("$PY" -c 'print(int(__debug__))') || [[ $debug != 1 ]]; then
+  echo 'FAIL regression requires Python with assertions enabled. Check PY, -O/-OO and PYTHONOPTIMIZE.' >&2
+  echo 'RESULT: FAIL'
+  exit 1
+fi
 BIN="${BIN:-./qwen4_fast_iq}"
 M="${M:-./models/iq3_xxs}"
 TOK="${TOK:-./models/tokenizer-compat}"

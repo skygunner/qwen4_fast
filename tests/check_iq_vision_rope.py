@@ -19,6 +19,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+# check_iq_vision_prefix also imports this before loading the tokenizer.
+if not __debug__:
+    raise SystemExit("FAIL: acceptance checks require assertions. Disable -O/-OO and PYTHONOPTIMIZE.")
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 from bench_a2a_strata import build_16_prompts               # noqa: E402
 from serve import LightweightQwen4Tokenizer                 # noqa: E402
@@ -67,9 +71,10 @@ def run(a):
         [dict(role="user", content=short_row["prompt"])], enable_thinking=False)))
     long_ = ",".join(map(str, tok.apply_chat_template(
         [dict(role="user", content=long_row["prompt"])], enable_thinking=False)))
-    assert 0 < len(short.split(",")) < 512 < len(long_.split(",")), \
-        (len(short.split(",")), len(long_.split(",")))
-    assert len(long_.split(",")) > 8192, "long prompt must cross the 8192 checkpoint"
+    if not short or len(short.split(",")) >= 512:
+        raise AssertionError("short prompt must have 1..511 tokens")
+    if len(long_.split(",")) <= 8192:
+        raise AssertionError("long prompt must cross the 8192 checkpoint")
 
     img_ids = "57," + f"{pad}," * 144 + "88,45,76"
     red, blue = [base64.b64encode(bytes(c) * 384 ** 2).decode()
@@ -105,7 +110,8 @@ def run(a):
     vision = [line for line in text.splitlines() if line.startswith("[vis] prefill groups=")]
     if len(vision) != 2 or any("groups=1 " not in line for line in vision):
         raise AssertionError(f"expected one image per vision turn, got {vision}")
-    assert "[visten]" in text, "vision splice did not run"
+    if "[visten]" not in text:
+        raise AssertionError("vision splice did not run")
 
     # out layout: short[48, img(2), 48, 48], long[48, img(2), 48, 48]
     s0, s2, s3 = out[0], out[2], out[3]
@@ -121,7 +127,9 @@ def run(a):
         fails += not same
 
     reused = reused_values(text)
-    hit = bool(reused) and reused[-1] >= 8192
+    if len(reused) != len(out):
+        raise AssertionError(f"expected {len(out)} prefix-cache counts, got {len(reused)}")
+    hit = reused[-1] >= 8192
     print(f"prefix-cache reused(tail)={reused[-3:] if reused else []}: "
           f"{'HIT' if hit else 'NO-HIT (last long did not reach 8192)'}", flush=True)
     fails += not hit

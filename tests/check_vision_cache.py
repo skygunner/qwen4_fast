@@ -5,6 +5,9 @@ import os
 import time
 import urllib.request
 
+if not __debug__:
+    raise SystemExit("FAIL: acceptance checks require assertions. Disable -O/-OO and PYTHONOPTIMIZE.")
+
 
 def ask(text, rgb=None):
     content = [{"type": "text", "text": " a" * 3980}] if rgb else []
@@ -27,7 +30,8 @@ def ask(text, rgb=None):
     answer = result["choices"][0]["message"]["content"].strip().lower()
     n = result["usage"]["prompt_tokens"]
     print(n, answer, round(time.monotonic() - start, 3), flush=True)
-    assert n > 4096
+    if n <= 4096:
+        raise AssertionError(f"prompt did not cross the 4096-token boundary: {n}")
     return answer
 
 
@@ -35,6 +39,10 @@ if __name__ == "__main__":
     # The image spans the first chunk boundary. All three token sequences are identical.
     prompt = "Name the color of this image. One word."
     for expected, rgb in [("red", (255, 0, 0)), ("blue", (0, 0, 255)), ("red", (255, 0, 0))]:
-        assert ask(prompt, rgb).strip(".") == expected
+        answer = ask(prompt, rgb).strip(".")
+        if answer != expected:
+            raise AssertionError(f"expected {expected}, got {answer!r}")
     text = " a" * 4200 + "\nReply with only OK."
-    assert ask(text) == ask(text) == "ok"
+    answers = [ask(text), ask(text)]
+    if answers != ["ok", "ok"]:
+        raise AssertionError(f"expected two OK replies, got {answers}")

@@ -53,6 +53,8 @@ def check(binary):
 
 
 if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("FAIL: acceptance checks require assertions. Disable -O/-OO and PYTHONOPTIMIZE.")
     binaries = sys.argv[1:] or ["./qwen4_fast_iq"]
     for b in binaries:
         check(b)

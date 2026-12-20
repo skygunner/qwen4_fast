@@ -3,6 +3,9 @@ import re
 import subprocess
 import sys
 
+if not __debug__:
+    raise SystemExit("FAIL: acceptance checks require assertions. Disable -O/-OO and PYTHONOPTIMIZE.")
+
 
 def check(engine_args):
     # Short warm, a 512-token single-chunk overlap case, and a long input that
@@ -35,7 +38,8 @@ def check(engine_args):
         stats = [dict(item.split("=") for item in line.split()[1:])
                  for line in output.splitlines() if line.startswith("[ple-debug] ")]
         if "--debug=true" in flags:
-            assert len(stats) == 2 * len(requests), stats
+            if len(stats) != 2 * len(requests):
+                raise AssertionError(f"expected {2 * len(requests)} PLE records, got {len(stats)}")
             for request, pf, dec in zip(requests, stats[::2], stats[1::2]):
                 tokens = request.count(",") + 1
                 assert pf["phase"] == "prefill" and int(pf["rows"]) == 16 * tokens, pf
@@ -54,14 +58,19 @@ def check(engine_args):
             if line.startswith("T "):
                 tokens.extend(map(int, line[2:].split(",")))
             elif line.startswith("DONE "):
-                assert len(tokens) == int(line.split()[1]) == 16
+                if len(tokens) != 16 or int(line.split()[1]) != 16:
+                    raise AssertionError(f"{line} after {len(tokens)} tokens, expected 16")
                 streams.append(tokens)
                 tokens = []
-        assert len(streams) == len(requests)
-        assert all(streams[i] == streams[i+1] == streams[i+2] for i in range(0, len(streams), 3))
+        if tokens or len(streams) != len(requests):
+            raise AssertionError(f"expected {len(requests)} streams, got {len(streams)} and {len(tokens)} trailing tokens")
+        for i in range(0, len(streams), 3):
+            if not streams[i] == streams[i+1] == streams[i+2]:
+                raise AssertionError(f"nospec, dflash2 and hybrid differ at request {i}: {flags}")
         if reference is None:
             reference = streams
-        assert streams == reference, flags
+        elif streams != reference:
+            raise AssertionError(f"streams differ from RAM reference: {flags}")
         print(f"PASS {flags or ['implicit RAM']}: {actual}, {len(streams)} matching streams", flush=True)
     for flags in (["--debug=1"], ["--ple-prefetch"], ["--ple-io", "ram", "--ple-direct-cache", "1"],
                   ["--ple-direct-cache", "-1"], ["--ple-direct-cache", "524289"]):

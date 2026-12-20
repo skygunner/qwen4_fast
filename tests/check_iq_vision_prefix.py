@@ -91,7 +91,8 @@ def run_engine(engine, base_args, models, chunk, slots, on, wire, log):
                        timeout=900)
     text = Path(log).read_text()
     check_err(text)
-    assert "[visten]" in text, "vision splice did not run"
+    if "[visten]" not in text:
+        raise AssertionError("vision splice did not run")
     return parse_out(text), text
 
 
@@ -166,8 +167,10 @@ def run(a):
                                False, wire, f"{a.log}.off")
     on, on_text = run_engine(a.engine, base_args, models, chunk, slots,
                              True, wire, f"{a.log}.on")
-    assert len(off) == len(on) == len(reqs), (len(off), len(on))
-    assert counts(off_text) == [], "cache-off run printed prefix-cache counts"
+    if len(off) != len(reqs) or len(on) != len(reqs):
+        raise AssertionError(f"expected {len(reqs)} streams per run, got {len(off)} off and {len(on)} on")
+    if counts(off_text):
+        raise AssertionError("cache-off run printed prefix-cache counts")
 
     expected = [(exp, len(ids) - exp) for _, ids, _, exp in reqs]
     got = counts(on_text)

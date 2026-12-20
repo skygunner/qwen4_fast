@@ -175,6 +175,42 @@ class AccuracyTests(unittest.TestCase):
         self.assertEqual(self.measure([], "--min-he-passed", "1", suite="all")[0], 2)
 
 
+class NativeAcceptanceTests(unittest.TestCase):
+    def test_optimized_scripts_refuse_before_engine_or_http_setup(self):
+        scripts = ("check_prefill_parity", "check_prefix_cache", "check_iq_draft_cache",
+                   "check_ple_defaults", "check_kv_resident", "check_iq_vision_prefix",
+                   "check_iq_vision_rope", "check_vision_cache", "test_cli_prompt_validation",
+                   "test_df_vocab_validation")
+        for script in scripts:
+            for flags, optimize in ((["-OO"], "0"), ([], "1")):
+                with self.subTest(script=script, flags=flags):
+                    env = dict(os.environ, PYTHONOPTIMIZE=optimize, QWEN4_PORT="invalid")
+                    env.pop("M", None)
+                    path = Path(__file__).with_name(script + ".py")
+                    proc = subprocess.run([sys.executable, *flags, str(path), "./missing-fake-engine"],
+                                          env=env, text=True, capture_output=True, timeout=10)
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn("PYTHONOPTIMIZE", proc.stderr)
+                    self.assertNotIn("PASS", proc.stdout)
+
+    def test_prefill_rejects_incomplete_engine_output(self):
+        script = Path(__file__).with_name("check_prefill_parity.py")
+        fake = "import sys; sys.stdin.read(); sys.stdout.write(sys.argv[1])"
+        complete = "T 248046\nDONE 1\n"
+        for output, error in (("", "READY"), ("READY\n", "completed streams"),
+                              ("READY\nT 1\nDONE 2\n", "after 1 tokens"),
+                              ("READY\nT 1\nDONE 1\n", "without a stop token"),
+                              ("READY\n" + complete * 11 + "T 1\n", "missing DONE"),
+                              ("READY\n" + complete * 11, "prefix-cache counts")):
+            with self.subTest(error=error):
+                proc = subprocess.run([sys.executable, str(script), sys.executable, "-c", fake, output],
+                                      env=dict(os.environ, PYTHONOPTIMIZE="0"), text=True,
+                                      capture_output=True, timeout=10)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn(error, proc.stderr)
+                self.assertNotIn("PASS", proc.stdout)
+
+
 @unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "requires bash")
 class RegressionScriptTests(unittest.TestCase):
     def setUp(self):
@@ -185,16 +221,32 @@ class RegressionScriptTests(unittest.TestCase):
     def tier(self, name, **options):
         # Capture child argv in the real harness logs without running any GPU tests.
         env = dict(os.environ, TMPDIR=str(self.root), OUT="", BIN=sys.executable, BIN_B4=sys.executable,
-                   PY="record_test", GSM_MIN_CORRECT="", HE_MIN_PASSED="", SCORE_RESULT="QUALITY GATE: PASS")
+                   TEST_PYTHON=sys.executable, PYTHONOPTIMIZE="0", PY="record_test",
+                   GSM_MIN_CORRECT="", HE_MIN_PASSED="", SCORE_RESULT="QUALITY GATE: PASS")
         env.update(options)
         script = Path(__file__).with_name("run_dev_regression.sh")
-        fixture = '''record_test() {
+        fixture = '''optimized_python() {
+            [[ $1 == -c ]] || return 42
+            "$TEST_PYTHON" -O "$@"
+        }
+        record_test() {
+            if [[ $1 == -c ]]; then "$TEST_PYTHON" "$@"; return; fi
             echo "$*"
             if [[ $1 == tools/eval_accuracy.py ]]; then echo "$SCORE_RESULT"; fi
         }
         source "$0" "$1"'''
         return subprocess.run(["bash", "-c", fixture, str(script), name], env=env, text=True,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+    def test_optimized_interpreter_stops_before_any_tier(self):
+        for tier in ("cpu", "gpu", "quality", "all", "b4"):
+            for options in ({"PYTHONOPTIMIZE": "1"}, {"PY": "optimized_python"}):
+                with self.subTest(tier=tier, options=options):
+                    proc = self.tier(tier, **options)
+                    self.assertNotEqual(proc.returncode, 0, proc.stdout)
+                    self.assertIn("PYTHONOPTIMIZE", proc.stdout)
+                    self.assertIn("RESULT: FAIL", proc.stdout)
+                    self.assertNotIn("===", proc.stdout)
 
     def test_missing_or_non_executable_binary_fails(self):
         file = self.root / "not-executable"

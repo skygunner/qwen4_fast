@@ -21,6 +21,10 @@ import re
 import subprocess
 import sys
 
+# Also runs before the prefill, draft-cache and KV-resident checks that import this module.
+if not __debug__:
+    raise SystemExit("FAIL: acceptance checks require assertions. Disable -O/-OO and PYTHONOPTIMIZE.")
+
 CHUNK = 8192
 BASE_N = 9000
 MAX_NEW = 16
@@ -48,28 +52,38 @@ def run_gen(engine_args, flags, requests):
                        input="\n".join(lines) + "\n", capture_output=True,
                        text=True, timeout=300, check=True)
     out = r.stdout.splitlines()
-    assert out.count("READY") == 1, out[:5]
+    if out.count("READY") != 1:
+        raise AssertionError(f"expected exactly one READY, got {out.count('READY')}")
     streams, toks = [], []
     for line in out[out.index("READY") + 1:]:
         if line.startswith("T "):
             toks.extend(map(int, line[2:].split(",")))
         elif line.startswith("DONE "):
             n = int(line.split()[1])
-            assert len(toks) == n and 1 <= n <= MAX_NEW, (line, toks)
-            # A short stream is only normal EOS: it ends on a stop token.
-            assert n == MAX_NEW or toks[-1] in STOP_SET, (line, toks)
+            if len(toks) != n or not 1 <= n <= MAX_NEW:
+                raise AssertionError(f"{line} after {len(toks)} tokens, expected 1..{MAX_NEW}")
+            if n < MAX_NEW and toks[-1] not in STOP_SET:
+                raise AssertionError(f"short stream without a stop token: {toks}")
             streams.append(toks)
             toks = []
         else:
             raise AssertionError(f"unexpected server stdout line: {line!r}")
-    assert toks == [], toks
-    assert len(streams) == len(requests), (len(streams), len(requests))
+    if toks:
+        raise AssertionError(f"missing DONE after {len(toks)} tokens")
+    if len(streams) != len(requests):
+        raise AssertionError(f"expected {len(requests)} completed streams, got {len(streams)}")
     return streams, r.stderr
 
 
 def counts(err):
     return [(int(a), int(b)) for a, b in
             re.findall(r"\[prefix-cache\] reused=(\d+) prefilled=(\d+)", err)]
+
+
+def check_counts(err, expected):
+    actual = counts(err)
+    if actual != expected:
+        raise AssertionError(f"prefix-cache counts {actual}, expected {expected}")
 
 
 def check(engine_args):
@@ -82,7 +96,7 @@ def check(engine_args):
 
     off, err_off = run_gen(engine_args, pf + ["--no-prefix-cache"],
                            [base, appended, branch, mutated])
-    assert counts(err_off) == [], counts(err_off)
+    check_counts(err_off, [])
     print("PASS cache-off parity reference (4 streams)", flush=True)
 
     on, err_on = run_gen(engine_args, pf + ["--prefix-cache-slots", "4"],
@@ -90,8 +104,9 @@ def check(engine_args):
     expected_counts = [(0, BASE_N), (CHUNK, BASE_N - CHUNK),
                        (CHUNK, len(appended) - CHUNK), (CHUNK, BASE_N - CHUNK),
                        (0, BASE_N)]
-    assert counts(err_on) == expected_counts, counts(err_on)
-    assert on == [off[0], off[0], off[1], off[2], off[3]], on
+    check_counts(err_on, expected_counts)
+    if on != [off[0], off[0], off[1], off[2], off[3]]:
+        raise AssertionError(f"cache-on streams differ from cache-off reference: {on} vs {off}")
     print(f"PASS cache-on parity + exact counts {expected_counts}", flush=True)
 
 
@@ -107,12 +122,13 @@ def check_exact_multiples(engine_args):
     pf = ["--pf-chunk", str(chunk)]
 
     off, err_off = run_gen(engine_args, pf + ["--no-prefix-cache"], requests)
-    assert counts(err_off) == [], counts(err_off)
+    check_counts(err_off, [])
     on, err_on = run_gen(engine_args, pf + ["--prefix-cache-slots", "2"], requests)
     expected = [(0, 2 * chunk), (chunk, chunk), (2 * chunk, 140),
                 (chunk, chunk), (0, chunk), (0, chunk), (chunk, 140)]
-    assert counts(err_on) == expected, counts(err_on)
-    assert on == off, (on, off)
+    check_counts(err_on, expected)
+    if on != off:
+        raise AssertionError(f"exact-multiple streams differ: {on} vs {off}")
     print(f"PASS exact-multiple parity + counts {expected}", flush=True)
 
 
