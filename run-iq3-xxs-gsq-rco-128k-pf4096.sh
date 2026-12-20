@@ -2,7 +2,6 @@
 set -euo pipefail
 
 cd -- "$(dirname -- "$0")"
-# export QWEN4_API_KEY=sk_example
 models="${QWEN4_MODELS_DIR:-./models}"
 iq="$models/iq3_xxs"
 host="${QWEN4_HOST:-127.0.0.1}"
