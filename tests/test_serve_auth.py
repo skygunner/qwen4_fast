@@ -19,7 +19,7 @@ class BindValidationTests(unittest.TestCase):
         with (
             patch.dict(os.environ, env, clear=True),
             patch.object(serve.sys, "argv", [
-                "serve.py", "--tokenizer", str(Path(__file__).parent),
+                "serve.py", "--no-log-file", "--tokenizer", str(Path(__file__).parent),
                 "--engine-cmd", "fake-engine", *flags,
             ]),
             patch.object(serve.ThreadingHTTPServer, "__init__", side_effect=ReachedBind) as bind,
@@ -122,6 +122,15 @@ class RequestAuthTests(unittest.TestCase):
         ):
             with self.subTest(headers=headers):
                 self.assertEqual(self.status("192.0.2.34", "fake-key", headers), expected)
+
+    def test_non_ascii_credentials_use_constant_time_byte_comparison(self):
+        for header, expected in ((b"Authorization: Bearer ", "Bearer café"), (b"x-api-key: ", "café")):
+            with self.subTest(header=header), patch.object(
+                    serve.hmac, "compare_digest", wraps=serve.hmac.compare_digest) as compare:
+                # HTTP header bytes are decoded as ISO-8859-1 by http.server.
+                self.assertEqual(self.status("192.0.2.34", "café", header + b"caf\xe9\r\n"), 200)
+                compare.assert_any_call(expected.encode(), expected.encode())
+                self.assertEqual(self.status("192.0.2.34", "café", header + b"caf\xff\r\n"), 401)
 
     def test_loopback_waives_key_and_preserves_origin_check(self):
         for address in ("127.0.0.1", "127.0.0.2", "::1", "::ffff:127.0.0.1", "::ffff:127.0.0.2"):

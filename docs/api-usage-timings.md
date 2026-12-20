@@ -15,7 +15,7 @@ Where a field goes depends on the API's own spec name for cached prompt tokens:
 |---|---|---|
 | `/v1/chat/completions` | `usage.prompt_tokens_details.cached_tokens` | `timings` |
 | `/v1/responses` | `usage.input_tokens_details.cached_tokens` | `timings` |
-| `/v1/messages` (Anthropic) | `usage.cache_read_input_tokens` | `timings` |
+| `/v1/messages` (Anthropic) | `usage.cache_read_input_tokens` | usage only |
 
 `timings` (llama.cpp names, kept alongside the existing
 `prefill_tokens_per_second` / `decode_tokens_per_second` / `spec_avg_accept`):
@@ -64,12 +64,10 @@ Instead:
 * `cache_n`, `prompt_n` and `prompt_ms` describe the HTTP request's prompt, i.e.
   phase 1. `cache_n + prompt_n == usage.prompt_tokens` and
   `cached_tokens <= prompt_tokens` hold again.
-* `predicted_ms` is the sum of decode time over all phases.
-* `reprefill_ms` is the prefill time phase 2 and later spent re-prefilling, so
-  nothing is hidden; `phases` says how many generations the reply took.
-
-An engine that emits only one generation reports no `reprefill_ms`/`phases`
-keys at all.
+* `predicted_ms` sums the engine decode times when all stages report them. `reprefill_ms` covers subsequent prefill work. Decode throughput counts the tokens after each stage's first token and divides by the corresponding measured decode time. Legacy engines can supply a rate instead of milliseconds.
+* For a split or interrupted reply, `phases` counts generations. Each entry in `phase_details` contains `tokens`, `end` (eos, limit, loop_guard or engine_stop), `timed` and available engine durations in milliseconds.
+* `timing_complete` indicates whether all generations have decode timing coverage. A loop guard can close generation before DONE. The server omits unavailable metrics and computes rates from measured stages only. `timed_tokens + untimed_tokens + injected_tokens` equals the output count for a completed budgeted request. Injected tokens are the forced thinking closure and optional note.
+* When a loop ends with at most one token left, usage still counts all emitted tokens. Chat reports length, Messages reports max_tokens, and Responses reports incomplete. Ordinary one-stage replies retain their original shape.
 
 ## Engine protocol
 
@@ -129,9 +127,7 @@ Consequences worth knowing:
   message item is omitted: `output` is the reasoning item alone, and
   `output_text` is `""`. That is a truthful "ran out of budget while thinking",
   not a silent empty answer.
-- Streaming Responses emits `response.reasoning_summary_text.delta` /
-  `.done` for the reasoning item, then the text deltas — indices in
-  `output_index` match the final snapshot.
+- Streaming Responses identifies each reasoning, message and function-call item by its output index. Consumers should use the index and item ID when assembling deltas and consult the final snapshot for completion status.
 - Reasoning items are always emitted. Consumers must ignore item types they do
   not handle (standard Responses API behaviour); nothing is configurable here,
   matching the chat API's existing `reasoning_content` and the Messages API's

@@ -15,7 +15,7 @@
 | 声明了但块解析失败 | 原文（含标签）回填 content | `tool_parse_failed=` | `[warn] tool_call_parse_failed` |
 | 已声明且解析成功 | 结构化成调用 | `tool_calls=` | 无 |
 
-- **finish_reason 保持 `stop` / `end_turn` / `completed`**——文本不会被伪装成 `tool_calls`。
+- 只有声明过且完整可解析的调用才生成结构化项目。空块、未闭合外层标记、残缺参数与未声明函数按原位置回填正文，继续遵守停止词。正常结束和截断分别保留对应的结束原因。
 - 回填的原文以 `TAG_TC_START` / `TAG_TC_END`（`tools/serve.py`，Qwen4 特殊 token 的真实字面）拼回，未闭合块（截断在 tool 块中间）不加闭合标签。
 - 每条 `[gen]` 行新增：`tools= text_chars= tool_calls= tool_parse_failed= tc_text_no_tools= tc_undeclared_fn=`（responses 路径为既有 `stop=… engine_done=… unclosed_tool=` 之后接续）。
 - 计数只在服务端日志；**不改动任何响应 JSON 的既有字段语义**。
