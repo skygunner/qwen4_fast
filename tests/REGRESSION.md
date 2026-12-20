@@ -29,14 +29,21 @@
 ## 一键运行
 
 ```bash
-bash tests/run_dev_regression.sh cpu       # 静态+191单测（约1分钟，不占GPU）
-bash tests/run_dev_regression.sh gpu       # 引擎检查脚本全套（GPU独占，约20-30分钟）
-bash tests/run_dev_regression.sh quality   # Gate A + GSM8K-200 + HumanEval-164（约5分钟）
+bash tests/run_dev_regression.sh cpu       # 语法检查及当前 tests/ 单测
+bash tests/run_dev_regression.sh gpu       # 需要独占 GPU
+# 下方阈值来自本页的 RTX 3080 Ti IQ3_XXS 基线。其他模型、题集或评分版本需单独校准。
+export GSM_MIN_CORRECT=195 HE_MIN_PASSED=150
+bash tests/run_dev_regression.sh quality   # 两组模式对照与两项质量门禁
 bash tests/run_dev_regression.sh all       # cpu + gpu + quality
 ```
 
-前置条件：`qwen4_fast_iq` 已按该分支编译部署在仓库根目录；GPU 空闲；模型在
-`models/iq3_xxs/`。基线数值（本机 RTX 3080 Ti，IQ3_XXS）：
+`BIN` 可指定独立候选引擎，`M` 和 `TOK` 分别指定模型与 tokenizer，`PY` 可覆盖本地 `.venv/bin/python`。默认日志目录由 `mktemp` 为每次执行创建。`OUT` 可指定空目录，避免复用含 `kvres` 的旧目录。GPU 测试默认使用 `./qwen4_fast_iq` 和 `models/iq3_xxs/`。
+
+`quality` 对 board 和长上下文均执行 `both` 与 `hybrid-both`，比较 nospec、dflash2、hybrid 的完整 token 序列。还要求完整 GSM8K-200 和 HumanEval-164 结果达到指定最低通过数。缺少阈值时请用 `tools/eval_accuracy.py` 单独测量，不应当作门禁通过。HumanEval 运行依赖 Linux Bubblewrap 和系统 Python，见[隔离要求](../docs/SAFETY.md)。
+
+另用 `tests/check_native_context_tail.py "$BIN"` 加上模型、PLE、草稿及专家参数验证上下文尾部，IQ 可再加 `--temp 0.7 --seed 42`。采样分布与 GPU Top-64 检查见[采样契约](../docs/sampling.md)。
+
+本机 RTX 3080 Ti、IQ3_XXS 历史基线如下。
 
 - Gate A 4608/13000：Parity 256/256 exact，Needle PASS
 - GSM8K-200：195/200（错题 [12,30,87,119,163]）
