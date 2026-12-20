@@ -45,6 +45,10 @@ for line in sys.stdin:
     if command.endswith(' 77\n'):
         print('DONE 0')
     else:
+        if command.endswith(' 88\n'):
+            print('CANCEL_STATS', last + 100, '99 10 20 1 prefill_ms=12 decode_ms=34')
+            print('CANCEL_STATS', ident, 'nan 100 20 1 prefill_ms=12 decode_ms=34')
+            print('CANCEL_STATS', ident, '2 100 20 1 prefill_ms=12 decode_ms=34')
         print('CANCELLED', ident)
 '''
 
@@ -107,9 +111,12 @@ class CancelTests(unittest.TestCase):
         self.check_next()
 
     def test_generator_close_images_and_delta_retry(self):
-        gen = self.worker.stream_tokens([88], 5, [], img_lines=['IMG synthetic\n'])
+        stats = {}
+        gen = self.worker.stream_tokens([88], 5, [], img_lines=['IMG synthetic\n'], drain_stats=stats)
         self.assertEqual(next(gen), ('tokens', [88]))
         gen.close()
+        self.assertEqual(stats, dict(completion_tokens=2, prefill_tps=100, decode_tps=20,
+                                     avg_accept=1, prefill_ms=12, decode_ms=34))
         self.check_next()
         prompt = [99] * 70
         for _ in range(2):

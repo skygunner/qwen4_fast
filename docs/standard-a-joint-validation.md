@@ -11,3 +11,11 @@
 - RNG 与取消实机 14/14：两档 PF 首块取消 8/8，原生 ACK、未输出 token、同一 PID 恢复与冷态固定种子 24 token 完全一致。PF4096 断连回调至 ACK 为 0.638–0.766s，PF8192 为 1.389–1.532s。六组阶段续写的实际 draw mask（16 token 消耗两次抽样）及注入关闭标记后的 offset 重放均一致；重置 offset 的负对照产生差异。连续 48 token 与分段 16+32 首差在索引 43，各五处不同，故仅支持相同阶段输入和 RNG offset 的确定性重放，不宣称连续生成等价。首块探测通过合成 peer_closed 回调，未覆盖完成 256K prefill 后关闭真实 TCP 连接。
 - Top-K/race、贪心与采样 native context tail、PF4096/8192 的 draft K/V 环和 hybrid token 对照均通过。PLE RAM/direct T=1、T=8 的首轮、计时轮及末轮表项哈希完全一致。HTTP 探测第一轮因旧脚本要求过期错误字符串中止，实测 Responses 返回预期 HTTP 400；第二轮误以为提前返回时必写 finish 日志。最终按实际错误契约及 telemetry 验证，Chat/Messages/Responses 的 sync、SSE、视觉拒绝、图像别名、视觉缓存全部通过。真 TCP decode 断连后 telemetry 为 `cancelled / client_disconnect`，后续短请求 0.199s，服务正常退出。
 - 第二轮引擎修改验收通过（本机 RTX 3080 Ti；Blackwell 和 Windows、Metal 无实机结论）。最终 CPU 406 项中通过 404、跳过 2。公开可审阅的测量摘要及私有原始数据摘要见 [verification.log](../benchmarks/gray_m_audit2/verification.log)。原件保留在隔离工作树 `logs/joint/`（不提交题面、答卷或原始运行日志）。
+
+## 后续日志专项（独立诊断分支）
+
+- 已验收 `fix/gray-m-audit2` 快进本地 `dev@931f023`；用户原有三份脚本 SHA-256 相同、B4 draft-cache 期望经无冲突三方合并保留。无推送、无引擎部署。
+- HumanEval/118 使用相同 16K 思考预算、32768 输出上限、greedy、128K INT8 KV、PF4096/RAM PLE，各跑 Gray M 与验收候选的 hybrid、dflash2、nospec 一次，6/6 均 length、32768 token、正文摘要与两轮原始 partial 完全一致，最长连续单字符增长行转换 298 次。此行为跨三种解码模式及版本稳定复现，不能归因于投机验证路径。新诊断在有界尾部识别 43 次连续增长，真实 hybrid 请求日志输出 `growing_answer_tail`，正文与原记录完全一致（没有截断或改写）。
+- native `CANCEL_STATS` 可选记录紧邻原 `CANCELLED`，仅在 decode 已返回 token 时报告真实引擎字段。合成 guard 8 token 实机控制：nospec native/visible 8/8，phase1 计时 19.8/54.3ms，完整；dflash2 12/8、18.4/51.7ms，hybrid 12/8、18.8/47.0ms。后两项保留原生工作数和耗时，仍标 `timing_complete=false`，不纳入可见 token 的阶段速率；三模式后续 24 token 与冷态一致。CPU 408 项、2 跳过；IQ/Blackwell CUDA 12.8 资源表与验收候选一致。诊断分支独占 GPU Gate A 与质量全档通过，12 组输入三模式逐 token 与 `931f023` 验收证据一致；GSM8K 189/200、HumanEval 150/164，364 条逐题结果和 token 数一致。见 [诊断验证日志](../benchmarks/gray_m_audit2/diagnostics.log)。
+- Qwen4 35B 的评测和生产启动统一采用 16K（16384 token）思考预算。17 题对照中 16K、24K、无正预算分别通过 5、6、3 题，最后一组 12 题达到输出上限。测试中途调整了显卡功耗上限，墙钟时间不作同条件比较。
+- BFCL Multi 相同 40 题的原提示、严格 JSON 和原生工具实验分别通过 14、25、17 题，实验成绩单独记录。

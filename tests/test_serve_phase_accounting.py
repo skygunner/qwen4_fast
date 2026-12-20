@@ -131,6 +131,64 @@ class PhaseAccounting(unittest.TestCase):
                 self.assertEqual(stats['untimed_tokens'], 0)
                 self.assertEqual(stats['completion_tokens'], 3 + length)
 
+    def test_loop_guard_drain_stats_preserve_native_count_boundary(self):
+        for native_count in (96, 100):
+            with self.subTest(native_count=native_count), redirect_stderr(io.StringIO()):
+                ctx = self.looping_ctx()
+                ctx.thinking_answer_reserve = 0
+                ctx.worker = Mock(spec=serve.EngineWorker)
+
+                def generate(prompt, count, *args, **kwargs):
+                    if prompt[-1] == ctx.id_think_end:
+                        yield 'tokens', [ord('a')] * count
+                        yield 'done', dict(completion_tokens=count, prefill_ms=10, decode_ms=20, avg_accept=1)
+                    else:
+                        try:
+                            for _ in range(count):
+                                yield 'tokens', [ord('x')]
+                        finally:
+                            kwargs['drain_stats'].update(completion_tokens=native_count, prefill_ms=30,
+                                                         decode_ms=40, avg_accept=2)
+
+                ctx.worker.stream_tokens.side_effect = generate
+                events = list(ctx.stream_reply([1], 128, starts_in_think=True))
+                stats = events[-1][1]
+                self.assertEqual(stats['completion_tokens'], 128)
+                self.assertEqual(stats['injected_tokens'], 1)
+                first = stats['phase_details'][0]
+                if native_count == 96:
+                    self.assertTrue(stats['timing_complete'])
+                    self.assertEqual(stats['timed_tokens'], 127)
+                    self.assertEqual(stats['decode_ms'], 60)
+                    self.assertEqual(first['decode_ms'], 40)
+                else:
+                    self.assertFalse(stats['timing_complete'])
+                    self.assertEqual(stats['untimed_tokens'], 96)
+                    self.assertEqual(stats['timed_tokens'], 31)
+                    self.assertEqual(first['native_tokens'], 100)
+                    self.assertEqual(first['native_decode_ms'], 40)
+                    self.assertNotIn('decode_ms', stats)
+                    self.assertNotIn('decode_ms', first)
+
+    def test_growing_answer_tail_diagnostic_only(self):
+        prefix = '    value = "'
+        text = '\n'.join(prefix + 'x' * i + '"' for i in range(32, 64)) + '\npartial'
+        self.assertEqual(serve.growing_answer_tail(text), 31)
+        self.assertEqual(serve.growing_answer_tail('\n'.join('    values.append(%d)' % i for i in range(100))), 0)
+        ctx = make_server_ctx()
+        ctx.thinking_answer_reserve = 0
+        ctx.thinking_loop_guard = True
+        ids = [ctx.id_think_end] + list(map(ord, text))
+        def generate(*args, **kwargs):
+            yield 'tokens', ids
+            yield 'done', {'completion_tokens': len(ids)}
+        ctx.worker.stream_tokens = generate
+        with redirect_stderr(io.StringIO()) as log:
+            events = list(ctx.stream_reply([1], len(ids), starts_in_think=True))
+        self.assertEqual(events[0][1], ids)
+        self.assertIn('growing_answer_tail', log.getvalue())
+        self.assertNotIn(prefix, log.getvalue())
+
     def test_repeated_answer_warns_without_truncation(self):
         ctx = make_server_ctx()
         ids = [ctx.id_think_end] + [42] * 2047

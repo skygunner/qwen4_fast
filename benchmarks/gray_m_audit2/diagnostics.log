@@ -1,0 +1,26 @@
+2026-12-20 +10:00 | branch fix/standard-a-diagnostics, based on accepted dev 931f023
+RTX 3080 Ti, CUDA 12.8. Blackwell compiled only.
+
+HumanEval/118 identical historical partial SHA-256, both Gray M and audit2 candidate:
+mode          finish  tokens   Gray M wall s   audit2 wall s
+hybrid        length   32768          50.99           51.14
+dflash2       length   32768          92.99           93.02
+nospec        length   32768         221.81          221.77
+All six: longest consecutive single-character line growth 298. Diagnostic hybrid replay preserved the exact same partial and emitted growing_answer_tail tokens=32768 consecutive=43 (bounded native token tail).
+
+Forced thinking guard (synthetic threshold eight tokens, real CUDA engine):
+nospec: native/visible 8/8, prefill_ms=19.8 decode_ms=54.3, timing_complete=true.
+dflash2: native/visible 12/8, native_prefill_ms=18.4 native_decode_ms=51.7, timing_complete=false.
+hybrid: native/visible 12/8, native_prefill_ms=18.8 native_decode_ms=47.0, timing_complete=false.
+All three: matching request-ID cancellation acknowledgment and same-process recovery exact against cold 24-token control.
+
+CPU: 408 tests, 406 passed, 2 skipped. CUDA resource tables byte-identical to 931f023 engine candidate on sm_86 and sm_120a; IQ no stack/spill, Blackwell existing nonzero stacks/spills unchanged.
+GPU gate A: 11 board/boundary cases and 261454-token long case, all three modes identical to accepted candidate, passkey and prefix counts identical (saved ids).
+GPU quality tier PASS: board and 4608/13000 long-context mode pairs; strict GSM8K 189/200 and HumanEval 150/164, all 364 per-item results and token counts identical to accepted candidate.
+
+Private evidence SHA-256:
+277a57cefc116bbc8fe9b072c89a1720e76a14f29e88d674fec03f58377dbcfa diagnostic-iq
+47e86cc985cf6b49d303fc090c553e0d96428154aa93d01242bbf2c262a1b7e9 diagnostic-blackwell
+869988a980cfb49e4e9091c8e270e93bcf501e603a52af1c64b0d04cf85bc18f diagnostic.ids.json
+9d4c69ea2c19d77cd264db41a1b7df2e9bdc90e34857ced06f719c705253604a diagnostic-quality/gsm_gsm8k200.json
+a00ba887685ef2cdfa18c0373c6027d34eb88bd3823bad745d9696d38fa66031 diagnostic-quality/he_humaneval164.json

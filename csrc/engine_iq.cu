@@ -4981,6 +4981,14 @@ int main(int argc, char** argv) {
             }
             if (q4_ipc::cancel.pending()) {
                 CUDA_CHECK(cudaDeviceSynchronize());
+                if (request_id && !out.empty()) {
+                    double pf_eff = std::max(1e-9, pf_s - eng.vis_encode_s);
+                    double dec_tps = (out.size() > 1 && dec_s > 0.0) ? (out.size() - 1) / dec_s : 0.0;
+                    printf("CANCEL_STATS %llu %zu %.1f %.1f %.3f reused=%llu prefilled=%llu prefill_ms=%.1f decode_ms=%.1f\n",
+                           (unsigned long long)request_id, out.size(), eng.pf_last_prefilled / pf_eff, dec_tps, avg_acc,
+                           (unsigned long long)eng.pf_last_reused, (unsigned long long)eng.pf_last_prefilled,
+                           pf_eff * 1000.0, dec_s * 1000.0);
+                }
                 eng.reset_state();
                 eng.persist_ngram4_pos.clear();
                 eng.persist_ngram4_toks.clear();

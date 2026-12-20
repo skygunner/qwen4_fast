@@ -306,6 +306,22 @@ def detect_thinking_loop(
     return 0
 
 
+def growing_answer_tail(text: str) -> int:
+    """Count consecutive complete tail lines growing by a single inserted character."""
+    lines = text.splitlines()
+    if not text.endswith(("\n", "\r")):
+        lines = lines[:-1]
+    run = 0
+    for a, b in zip(reversed(lines[:-1]), reversed(lines[1:])):
+        if len(a) < 32 or len(b) != len(a) + 1:
+            break
+        i = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), len(a))
+        if a[i:] != b[i + 1:]:
+            break
+        run += 1
+    return run
+
+
 def _env_float(name: str, default: float) -> float:
     try:
         return float(os.environ.get(name, "") or default)
@@ -1498,6 +1514,7 @@ class EngineWorker:
         generated_suffix: int = 0,
         rng_offset: Optional[int] = None,
         peer_closed: Optional[Callable[[], bool]] = None,
+        drain_stats: Optional[Dict[str, Any]] = None,
     ) -> Iterable[Tuple[str, Any]]:
         """
         Yield ('tokens', [id, ...]) as each speculative verify step completes,
@@ -1515,6 +1532,8 @@ class EngineWorker:
         eff_seed = int(seed) % (1 << 64) if seed is not None else (int.from_bytes(os.urandom(8), "little") & ((1 << 63) - 1))
 
         with self.lock:
+            if drain_stats is not None:
+                drain_stats.clear()
             if self.proc is None or self.proc.poll() is not None:
                 self.start()
             assert self.proc is not None and self.proc.stdin is not None and self.proc.stdout is not None
@@ -1598,6 +1617,24 @@ class EngineWorker:
             def cancelled_line(s):
                 return self.cancel_id_supported and s == f"CANCELLED {self._request_id}"
 
+            def parse_stats(parts):
+                stats = {
+                    "completion_tokens": int(parts[1]) if len(parts) > 1 else 0,
+                    "prefill_tps": float(parts[2]) if len(parts) > 2 else 0.0,
+                    "decode_tps": float(parts[3]) if len(parts) > 3 else 0.0,
+                    "avg_accept": float(parts[4]) if len(parts) > 4 else 1.0,
+                }
+                # Optional fields describe the native request, not the visible HTTP prefix.
+                for tok in parts[5:]:
+                    key, sep, val = tok.partition("=")
+                    if not sep or not key:
+                        continue
+                    try:
+                        stats[key] = float(val) if any(c in val for c in ".eE") else int(val)
+                    except ValueError:
+                        continue
+                return stats
+
             try:
                 for line in _engine_lines(self.proc, check_disconnect if peer_closed else None):
                     if not line:
@@ -1628,26 +1665,7 @@ class EngineWorker:
                         yield ("tokens", ids)
                     elif s.startswith("DONE "):
                         finished = True
-                        parts = s.split()
-                        stats = {
-                            "completion_tokens": int(parts[1]) if len(parts) > 1 else 0,
-                            "prefill_tps": float(parts[2]) if len(parts) > 2 else 0.0,
-                            "decode_tps": float(parts[3]) if len(parts) > 3 else 0.0,
-                            "avg_accept": float(parts[4]) if len(parts) > 4 else 1.0,
-                        }
-                        # Newer engines append per-request truth as key=value tokens
-                        # (reused / prefilled / prefill_ms / decode_ms). Keys are only
-                        # added when the engine reports them: absence means "engine
-                        # does not report it", which is different from an honest 0.
-                        for tok in parts[5:]:
-                            key, sep, val = tok.partition("=")
-                            if not sep or not key:
-                                continue
-                            try:
-                                stats[key] = float(val) if any(c in val for c in ".eE") else int(val)
-                            except ValueError:
-                                continue
-                        yield ("done", stats)
+                        yield ("done", parse_stats(s.split()))
                         return
                     elif s.startswith("ERR "):
                         err_msg = s[4:]
@@ -1666,13 +1684,26 @@ class EngineWorker:
                     self._last_prompt_arr = None
                     cancelled = not disconnected and self.request_cancel()
                     drain_t0 = time.monotonic()
+                    native_drain = {}
                     for dline in _engine_lines(self.proc):
                         if not dline:
                             self.proc.wait()
                             self.stop()
                             break
                         ds = dline.strip()
+                        if drain_stats is not None:
+                            parts = ds.split()
+                            if ds.startswith("DONE ") or (self.cancel_id_supported and len(parts) >= 6
+                                    and parts[:2] == ["CANCEL_STATS", str(self._request_id)]):
+                                try:
+                                    native = parse_stats(parts if parts[0] == "DONE" else parts[1:])
+                                    if native["completion_tokens"] > 0 and all(math.isfinite(v) and v >= 0 for v in native.values()):
+                                        native_drain = native
+                                except (ValueError, OverflowError):
+                                    pass  # Optional diagnostics cannot prevent draining the matching terminal line.
                         if cancelled_line(ds) or ds.startswith(("DONE ", "ERR ")):
+                            if drain_stats is not None and not ds.startswith("ERR "):
+                                drain_stats.update(native_drain)
                             break
                     drain_dt = time.monotonic() - drain_t0
                     if cancelled and drain_dt > CLIENT_CANCEL_DRAIN_WARN_S:
@@ -2351,10 +2382,12 @@ class ServerContext:
                 extra_pen = dict(extra_pen, generated_suffix=len(written), rng_offset=draws)
             elif written and (extra_pen.get("presence_penalty") or extra_pen.get("frequency_penalty")):
                 extra_pen = dict(extra_pen, generated_suffix=len(written))
+            drained: Dict[str, Any] = {}
+            drain_kw = {"drain_stats": drained} if loop_guard and isinstance(self.worker, EngineWorker) else {}
             gen = self.worker.stream_tokens(
                 prompt_ids + written if written else prompt_ids, max_new, self.stop_ids,
                 mode=mode, temperature=temp, top_p=top_p, top_k=top_k, seed=seed, img_lines=img_lines,
-                **extra_pen,
+                **extra_pen, **drain_kw,
             )
             try:
                 for ev_type, payload in gen:
@@ -2393,6 +2426,8 @@ class ServerContext:
                             break
             finally:
                 gen.close()  # Releases the engine lock (and drains a cancelled generation) before the next one
+            if loop_hit and not stats:
+                stats = drained
             phases.append((n_new, stats))
             reasons.append("loop_guard" if loop_hit else "eos" if stopped else
                            "limit" if n_new >= max_new else "engine_stop")
@@ -2419,12 +2454,16 @@ class ServerContext:
                 period = detect_thinking_loop(tail, min_period=1, max_period=256, min_total=512)
                 if period:
                     sys.stderr.write(f"[warn] repeated_answer_tail tokens={len(written)} period={period}\n")
+                else:
+                    run = growing_answer_tail(self.tokenizer.decode(written[-8192:], skip_special_tokens=False))
+                    if run >= 8:
+                        sys.stderr.write(f"[warn] growing_answer_tail tokens={len(written)} consecutive={run}\n")
         if len(phases) == 1 and not loop_hit:
             yield ("done", phases[0][1])
             return
 
-        # Each generation's first token belongs to prefill. A cancelled phase
-        # has no DONE, so its duration cannot be inferred from the next phase.
+        # Each generation's first token belongs to prefill. Native drain stats
+        # can include work beyond the exposed prefix, so track that work separately.
         details = []
         dec_sec = 0.0
         decoded = timed_tokens = untimed_tokens = 0
@@ -2433,9 +2472,16 @@ class ServerContext:
             rate = float(st.get("decode_tps") or 0.0)
             steps = max(0, n - 1)
             ms = st.get("decode_ms")
-            timed = bool(st) and (not steps or rate > 0 or (ms is not None and ms > 0))
-            details.append({"tokens": n, "end": reason, "timed": timed,
-                            **{k: st[k] for k in ("prefill_ms", "decode_ms") if k in st}})
+            native_n = st.get("completion_tokens", n)
+            overshoot = reason == "loop_guard" and native_n != n
+            timed = bool(st) and not overshoot and (not steps or rate > 0 or (ms is not None and ms > 0))
+            detail = {"tokens": n, "end": reason, "timed": timed}
+            if overshoot:
+                detail["native_tokens"] = native_n
+                detail.update({"native_" + k: st[k] for k in ("prefill_ms", "decode_ms") if k in st})
+            else:
+                detail.update({k: st[k] for k in ("prefill_ms", "decode_ms") if k in st})
+            details.append(detail)
             if timed:
                 timed_tokens += n
                 accepted += n * float(st.get("avg_accept", 1.0))
@@ -2481,7 +2527,7 @@ class ServerContext:
         if all("prefill_ms" in st for _, st in phases):
             done["prefill_ms"] = float(st_first.get("prefill_ms") or 0.0)
             done["reprefill_ms"] = sum(float(st.get("prefill_ms") or 0.0) for _, st in phases[1:])
-        if all("decode_ms" in st for _, st in phases):
+        if not missing and all("decode_ms" in st for _, st in phases):
             done["decode_ms"] = sum(float(st.get("decode_ms") or 0.0) for _, st in phases)
         yield ("done", done)
 
