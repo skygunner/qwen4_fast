@@ -452,7 +452,7 @@ struct Qwen4IQEngine {
     // one entry per image group (multi-image requests; rgb1 unused for stills)
     struct VGroup {
         std::vector<uint8_t> rgb0, rgb1;
-        int w = 0, h = 0, nx = 0, ny = 0, p0 = -1;
+        int w = 0, h = 0, nx = 0, ny = 0, p0 = -1, pad_id = -1;
     };
     std::vector<VGroup> pending_groups;
     std::vector<VGroup> cur_groups;      // groups of the request being prefilled
@@ -4059,8 +4059,17 @@ struct Qwen4IQEngine {
 
         double td0 = now_sec();
         PoolGuard _pg(cpu_pool, hybrid_offload);
+        decode_nospec(out, max_new, stop_ids, stream_tokens, rng, use_sampling ? &tracker : nullptr);
+        dec_sec = now_sec() - td0;
+        stream_stats_report("post-generate");
+        return out;
+    }
+
+    void decode_nospec(std::vector<int64_t>& out, int max_new, const std::vector<int64_t>& stop_ids,
+                       bool stream_tokens, std::mt19937_64& rng, q4_sample::TokenTracker* tracker) {
+        int64_t tok = out.back();
         int ns_steps = 0;
-        while ((int)out.size() < max_new && cur_pos + 1 < max_seq) {
+        while ((int)out.size() < max_new && max_seq - cur_pos > 1) {
 #if defined(SIGUSR1)
             if (q4_cancel_pending()) break;  // client disconnected mid-stream: free the GPU now
 #endif
@@ -4071,12 +4080,12 @@ struct Qwen4IQEngine {
             CUDA_CHECK(cudaGraphLaunch(g, stream));
             ple_stage_done();
             h_ple_prev_cpu[0] = h_ple_prev_cpu[1]; h_ple_prev_cpu[1] = tok;
-            if (use_sampling) {
+            if (tracker) {
                 CUDA_CHECK(cudaMemcpyAsync(h_topk_v_pin, d_topk_v, q4_sample::SAMPLE_TOPK * sizeof(float), cudaMemcpyDeviceToHost, stream));
                 CUDA_CHECK(cudaMemcpyAsync(h_topk_i_pin, d_topk_i, q4_sample::SAMPLE_TOPK * sizeof(int),   cudaMemcpyDeviceToHost, stream));
                 CUDA_CHECK(cudaStreamSynchronize(stream));
-                tok = q4_sample::sample_from_dist(q4_sample::build_sample_dist(h_topk_v_pin, h_topk_i_pin, sample_cfg, &tracker), rng);
-                tracker.on_emit(tok);
+                tok = q4_sample::sample_from_dist(q4_sample::build_sample_dist(h_topk_v_pin, h_topk_i_pin, sample_cfg, tracker), rng);
+                tracker->on_emit(tok);
             } else {
                 CUDA_CHECK(cudaMemcpyAsync(&tok, d_out_ids, sizeof(int64_t), cudaMemcpyDeviceToHost, stream));
                 CUDA_CHECK(cudaStreamSynchronize(stream));
@@ -4088,11 +4097,8 @@ struct Qwen4IQEngine {
             cur_pos += 1;
             out.push_back(tok);
             if (stream_tokens) { printf("T %lld\n", (long long)tok); fflush(stdout); }
-            if (is_stop(tok)) break;
+            if (std::find(stop_ids.begin(), stop_ids.end(), tok) != stop_ids.end()) break;
         }
-        dec_sec = now_sec() - td0;
-        stream_stats_report("post-generate");
-        return out;
     }
 
     // Commit exactly n_acc (1..128) verified tokens (linear OR Wave 24D DFS tree commit_path!)
@@ -4218,7 +4224,7 @@ struct Qwen4IQEngine {
             CUDA_CHECK(cudaMemcpyAsync(d_tree_temp, &eff_tt, sizeof(float), cudaMemcpyHostToDevice, stream));
         }
 
-        while ((int)out.size() < max_new && cur_pos + 8 < max_seq) {
+        while ((int)out.size() < max_new && max_seq - cur_pos > 8) {
 #if defined(SIGUSR1)
             if (q4_cancel_pending()) break;  // client disconnected mid-stream: free the GPU now
 #endif
@@ -4258,10 +4264,10 @@ struct Qwen4IQEngine {
                         // High-confidence verbatim block match (>=8 consecutive tokens matching source file) -> fast ramp!
                         if (best_ctx >= 8 && avail >= 32) pl_win = std::max(pl_win, std::min(32, max_verify_T));
                         int cap_win = std::min(pl_win, max_verify_T);
-                        if      (cap_win >= 128 && avail >= 64 && rem_new >= 64 && cur_pos + 128 < max_seq) T = 128;
-                        else if (cap_win >= 64  && avail >= 32 && rem_new >= 32 && cur_pos + 64  < max_seq) T = 64;
-                        else if (cap_win >= 32  && avail >= 16 && rem_new >= 16 && cur_pos + 32  < max_seq) T = 32;
-                        else if (cap_win >= 16  && avail >= 8  && rem_new >= 8  && cur_pos + 16  < max_seq) T = 16;
+                        if      (cap_win >= 128 && avail >= 64 && rem_new >= 64 && max_seq - cur_pos > 128) T = 128;
+                        else if (cap_win >= 64  && avail >= 32 && rem_new >= 32 && max_seq - cur_pos > 64) T = 64;
+                        else if (cap_win >= 32  && avail >= 16 && rem_new >= 16 && max_seq - cur_pos > 32) T = 32;
+                        else if (cap_win >= 16  && avail >= 8  && rem_new >= 8  && max_seq - cur_pos > 16) T = 16;
                         else T = 8;
                         draft_blk[0] = anchor;
                         for (int k = 1; k < T; ++k) {
@@ -4521,6 +4527,10 @@ struct Qwen4IQEngine {
             adapt_dma_pending = false;
         }
         CUDA_CHECK(cudaStreamSynchronize(stream));
+        // The minimum draft no longer fits. Continue from the last committed state and RNG.
+        if ((int)out.size() < max_new && max_seq - cur_pos <= 8 && !is_stop(out.back())) {
+            decode_nospec(out, max_new, stop_ids, stream_tokens, rng, use_sampling ? &tracker : nullptr);
+        }
         dec_sec = now_sec() - td0;
         avg_accept = (steps > 0) ? ((double)total_acc / steps) : 1.0;
         stream_stats_report("post-generate");
@@ -4942,6 +4952,7 @@ int main(int argc, char** argv) {
     if (serve_stdin) {
         const auto default_sample = eng.sample_cfg;
         std::vector<int64_t> w_ids = {9707, 1879};
+        if (eng.max_seq == 1) w_ids.resize(1);
         double wp = 0.0, wd = 0.0, wa = 1.0;
         eng.generate_nospec(w_ids, 4, stop_ids, wp, wd, false);
         if (eng.has_dflash) eng.generate_spec(w_ids, 8, stop_ids, true, wp, wd, wa, false);
@@ -4996,6 +5007,9 @@ int main(int argc, char** argv) {
 
             auto cmd_t = next_tok();
             std::string cmd(cmd_t.first, cmd_t.second);
+            // A rejected command consumes its images, including a delta retried with fresh IMG lines.
+            std::vector<Qwen4IQEngine::VGroup> images;
+            images.swap(eng.pending_groups);
             std::string req_mode, req_stops_str;
             int req_max_new = 512;
             eng.sample_cfg = default_sample;
@@ -5098,9 +5112,9 @@ int main(int argc, char** argv) {
                     g.rgb1.resize((size_t)iw * ih * 3);
                     if (qvision::b64_decode(b64b.c_str(), g.rgb1.data()) != (size_t)iw * ih * 3) { printf("ERR bad_image_b64b\n"); fflush(stdout); continue; }
                 }
-                eng.vt->pad_id = ipad;
-                eng.img_pad_id = ipad;
-                eng.pending_groups.push_back(std::move(g));
+                g.pad_id = ipad;
+                images.push_back(std::move(g));
+                eng.pending_groups.swap(images);
                 continue;  // silent: GEN line follows and carries the response
             } else {
                 printf("ERR bad_request\n");
@@ -5115,7 +5129,6 @@ int main(int argc, char** argv) {
             }
             std::vector<int64_t> req_prompt, req_stops;
             if (req_stops_str != "-" && !parse_token_ids(req_stops_str, req_stops)) {
-                eng.pending_groups.clear();
                 printf("ERR invalid_token_id\n");
                 fflush(stdout);
                 continue;
@@ -5130,7 +5143,6 @@ int main(int argc, char** argv) {
                 std::vector<int64_t> suf;
                 if (!(ids_t.second == 1 && ids_t.first[0] == '-')) {
                     if (!q4iq::parse_i64_csv_strict(ids_t.first, ids_t.second, suf)) {
-                        eng.pending_groups.clear();
                         printf("ERR invalid_token_id\n");
                         fflush(stdout);
                         continue;
@@ -5140,24 +5152,25 @@ int main(int argc, char** argv) {
                 req_prompt.assign(last_prompt_ids.begin(), last_prompt_ids.begin() + delta_plen);
                 req_prompt.insert(req_prompt.end(), suf.begin(), suf.end());
             } else if (!q4iq::parse_i64_csv_strict(ids_t.first, ids_t.second, req_prompt)) {
-                eng.pending_groups.clear();
                 printf("ERR invalid_token_id\n");
                 fflush(stdout);
                 continue;
             }
             if (req_prompt.empty()) {
-                eng.pending_groups.clear();
                 printf("ERR empty_prompt\n");
                 fflush(stdout);
                 continue;
             }
-            last_prompt_ids = req_prompt;
-            int avail = eng.max_seq - (int)req_prompt.size() - 16;
-            if (avail < 1) {
-                eng.pending_groups.clear();
+            if (req_prompt.size() + 16 >= (size_t)eng.max_seq) {
                 printf("ERR prompt_too_long %zu %d\n", req_prompt.size(), eng.max_seq);
                 fflush(stdout);
                 continue;
+            }
+            const int avail = eng.max_seq - (int)req_prompt.size() - 16;
+            last_prompt_ids = req_prompt;
+            if (!images.empty()) {
+                eng.vt->pad_id = eng.img_pad_id = images.back().pad_id;
+                eng.pending_groups.swap(images);
             }
             if (req_max_new < 1) req_max_new = 1;
             if (req_max_new > avail) req_max_new = avail;

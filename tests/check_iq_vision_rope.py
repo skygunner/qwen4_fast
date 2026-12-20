@@ -24,21 +24,28 @@ from bench_a2a_strata import build_16_prompts               # noqa: E402
 from serve import LightweightQwen4Tokenizer                 # noqa: E402
 
 
-def parse_out(text):
+def parse_out(text, expected_counts=None):
     out, ids = [], []
     for line in text.splitlines():
         if line.startswith("T "):
             ids += list(map(int, line[2:].split(",")))
         elif line.startswith("DONE "):
-            assert len(ids) == int(line.split()[1]) and ids, line
+            if not ids or len(ids) != int(line.split()[1]):
+                raise AssertionError(f"{line} after {len(ids)} streamed tokens")
             out.append(ids)
             ids = []
+    if ids:
+        raise AssertionError("missing DONE after streamed tokens")
+    counts = [len(row) for row in out]
+    if expected_counts is not None and counts != expected_counts:
+        raise AssertionError(f"expected token counts {expected_counts}, got {counts}")
     return out
 
 
-def check_err(text):
-    errs = [l for l in text.splitlines() if l.startswith("ERR ")]
-    assert not errs, f"engine reported errors: {errs}"
+def check_err(text, expected=()):
+    errs = tuple(line for line in text.splitlines() if line.startswith("ERR "))
+    if errs != expected:
+        raise AssertionError(f"expected engine errors {expected}, got {errs}")
 
 
 def reused_values(text):
@@ -71,11 +78,15 @@ def run(a):
     def gen(ids, n=48):
         return f"GEN hybrid {n} - {ids}\n"
 
-    # per prompt: gen(p) + IMG/IMG2 + gen(img,2) + gen(p) + gen(p)
+    img = f"IMG 384 384 {pad} 12 12 1 {red}\n"
     wire = "".join([
         gen(short),
-        f"IMG 384 384 {pad} 12 12 1 {red}\n",
-        gen(img_ids, 2), gen(short), gen(short),
+        # The server resends IMG on a full retry. The short prefix is always <512.
+        img, "GEN_D hybrid 2 - 512 00000000 -\n",
+        img, gen(img_ids, 2),
+        # A malformed sampling header must not attach its image to the next text turn.
+        img, "GEN_S hybrid 1\n",
+        gen(short), gen(short),
         gen(long_),
         f"IMG2 384 384 {pad} 12 12 1 {red} {blue}\n",
         gen(img_ids, 2), gen(long_), gen(long_),
@@ -84,14 +95,16 @@ def run(a):
     log = Path(a.log)
     with log.open("w") as f:
         subprocess.run([a.engine, *a.engine_args,
-                        "--prefix-cache-slots", "4", "--serve-stdin",
+                        "--prefix-cache-slots", "4", "--stop-ids", "", "--serve-stdin",
                         "--mmproj", str(models / "mmproj-F16.gguf"), "--vision-cpu"],
                        input=wire, stdout=f, stderr=subprocess.STDOUT, text=True,
                        check=True, timeout=900)
     text = log.read_text()
-    check_err(text)
-    out = parse_out(text)
-    assert len(out) == 8, len(out)
+    check_err(text, ("ERR prefix_mismatch", "ERR bad_request"))
+    out = parse_out(text, expected_counts=[48, 2, 48, 48] * 2)
+    vision = [line for line in text.splitlines() if line.startswith("[vis] prefill groups=")]
+    if len(vision) != 2 or any("groups=1 " not in line for line in vision):
+        raise AssertionError(f"expected one image per vision turn, got {vision}")
     assert "[visten]" in text, "vision splice did not run"
 
     # out layout: short[48, img(2), 48, 48], long[48, img(2), 48, 48]
