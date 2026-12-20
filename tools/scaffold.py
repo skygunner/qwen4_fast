@@ -193,16 +193,14 @@ def _find_bin(name: str) -> Optional[str]:
     return shutil.which(name)
 
 
-def _ensure_api_token() -> str:
+def _ensure_api_token(*, persist: bool = True) -> str:
     st = _load_json(STATE_FILE)
     tok = st.get("phone_api_key")
-    if isinstance(tok, str) and len(tok) >= 16:
-        if os.name != "nt":
-            STATE_FILE.chmod(0o600)
-        return tok
-    tok = "sk-qwen4-" + secrets.token_hex(12)
-    st["phone_api_key"] = tok
-    _save_json(STATE_FILE, st)
+    if not isinstance(tok, str) or len(tok) < 16:
+        tok = "sk-qwen4-" + secrets.token_hex(12)
+    if persist:
+        st["phone_api_key"] = tok
+        _save_json(STATE_FILE, st)
     return tok
 
 
@@ -441,12 +439,20 @@ def _upsert_toml_section(text: str, section_hdr: str, body_lines: List[str]) -> 
     return text.rstrip() + sep + "# Managed by qwen4_fast\n" + new_block
 
 
-def write_harness_config(project_dir: Path, harness: str, base_url: str, ctx_window: int) -> List[str]:
+def write_harness_config(project_dir: Path, harness: str, base_url: str, ctx_window: int, *, project_only: bool = False) -> List[str]:
     """Write/merge ONLY the harness config file(s) safely (non-clobbering, with .bak backups)."""
     created: List[str] = []
     root_url = base_url[:-3] if base_url.endswith("/v1") else base_url
     max_out = min(32768, max(4096, ctx_window // 2))
     project_dir.mkdir(parents=True, exist_ok=True)
+    if project_only:
+        config_path = {
+            "opencode": "opencode.json", "claude": ".claude/settings.local.json",
+            "happy": ".claude/settings.local.json", "codex": ".codex/config.toml",
+            "openclaude": ".env.qwen4_fast", "cline": "CLIENT_SETUP.txt", "api": "CLIENT_SETUP.txt",
+        }.get(harness)
+        if config_path and project_dir.resolve() not in (project_dir / config_path).resolve().parents:
+            raise ConfigError(f"Dry-run config path escapes project: {project_dir / config_path}.")
 
     if harness == "opencode":
         oc_path = project_dir / "opencode.json"
@@ -476,7 +482,7 @@ def write_harness_config(project_dir: Path, harness: str, base_url: str, ctx_win
         _write_config(oc_path, json.dumps(oc_cfg, indent=2) + "\n")
         created.append(str(oc_path))
 
-    elif harness == "pi":
+    elif harness == "pi" and not project_only:
         pi_dir = Path.home() / ".pi" / "agent"
         pi_dir.mkdir(parents=True, exist_ok=True)
         models_path = pi_dir / "models.json"
@@ -510,7 +516,7 @@ def write_harness_config(project_dir: Path, harness: str, base_url: str, ctx_win
         settings_p = claude_dir / "settings.local.json"
         cfg = _load_config(settings_p)
         user_claude = Path.home() / ".claude.json"
-        uc = _load_config(user_claude)
+        uc = _load_config(user_claude) if not project_only else {}
         _merge_config(settings_p, cfg, {"env": {
             "ANTHROPIC_BASE_URL": root_url,
             "ANTHROPIC_AUTH_TOKEN": "local",
@@ -529,7 +535,7 @@ def write_harness_config(project_dir: Path, harness: str, base_url: str, ctx_win
         created.append(str(settings_p))
 
         # Seed hasCompletedOnboarding=true in ~/.claude.json only if missing (avoids cloud OAuth wall)
-        if "hasCompletedOnboarding" not in uc:
+        if not project_only and "hasCompletedOnboarding" not in uc:
             uc["hasCompletedOnboarding"] = True
             _write_config(user_claude, json.dumps(uc, indent=2) + "\n")
             created.append(str(user_claude))
@@ -537,7 +543,7 @@ def write_harness_config(project_dir: Path, harness: str, base_url: str, ctx_win
     elif harness == "codex":
         # Non-clobbering: add [model_providers.qwen4_fast] + [profiles.qwen4_fast] in ~/.codex/config.toml
         # WITHOUT hijacking global root model_provider, and set project-local .codex/config.toml!
-        codex_dir = Path.home() / ".codex"
+        codex_dir = (project_dir if project_only else Path.home()) / ".codex"
         codex_dir.mkdir(parents=True, exist_ok=True)
         cfg_path = codex_dir / "config.toml"
         txt = cfg_path.read_text(encoding="utf-8") if cfg_path.exists() else ""
@@ -551,18 +557,21 @@ def write_harness_config(project_dir: Path, harness: str, base_url: str, ctx_win
             f'model = "{MODEL_ID}"',
             'model_provider = "qwen4_fast"',
         ])
+        if project_only and not re.search(r'(?m)^[ \t]*profile\s*=', txt):
+            txt = 'profile = "qwen4_fast"\n' + txt
         _write_config(cfg_path, txt)
         created.append(str(cfg_path))
 
-        proj_codex = project_dir / ".codex"
-        proj_codex.mkdir(parents=True, exist_ok=True)
-        proj_cfg = proj_codex / "config.toml"
-        proj_txt = proj_cfg.read_text(encoding="utf-8") if proj_cfg.exists() else ""
-        if not re.search(r'(?m)^[ \t]*profile\s*=', proj_txt):
-            _write_config(proj_cfg, 'profile = "qwen4_fast"\n' + proj_txt)
-            created.append(str(proj_cfg))
+        if not project_only:
+            proj_codex = project_dir / ".codex"
+            proj_codex.mkdir(parents=True, exist_ok=True)
+            proj_cfg = proj_codex / "config.toml"
+            proj_txt = proj_cfg.read_text(encoding="utf-8") if proj_cfg.exists() else ""
+            if not re.search(r'(?m)^[ \t]*profile\s*=', proj_txt):
+                _write_config(proj_cfg, 'profile = "qwen4_fast"\n' + proj_txt)
+                created.append(str(proj_cfg))
 
-    elif harness == "hermes":
+    elif harness == "hermes" and not project_only:
         hermes_dir = Path.home() / ".hermes"
         hermes_dir.mkdir(parents=True, exist_ok=True)
         cfg_path = hermes_dir / "config.yaml"
@@ -601,9 +610,13 @@ def write_harness_config(project_dir: Path, harness: str, base_url: str, ctx_win
     return created
 
 
-def scaffold_project_files(project_dir: Path, harness: str, base_url: str, ctx_window: int) -> List[str]:
+def scaffold_project_files(project_dir: Path, harness: str, base_url: str, ctx_window: int, *, project_only: bool = False) -> List[str]:
     """Initialize git + starter docs + safe, non-clobbering harness config files."""
     created: List[str] = []
+    if project_only:
+        for name in (".git", "README.md", "AGENTS.md"):
+            if project_dir.resolve() not in (project_dir / name).resolve().parents:
+                raise ConfigError(f"Dry-run scaffold path escapes project: {project_dir / name}.")
 
     if not (project_dir / ".git").exists() and shutil.which("git"):
         subprocess.run(["git", "init", "-q"], cwd=str(project_dir), check=False)
@@ -630,7 +643,7 @@ def scaffold_project_files(project_dir: Path, harness: str, base_url: str, ctx_w
         )
         created.append("AGENTS.md")
 
-    for p_str in write_harness_config(project_dir, harness, base_url, ctx_window):
+    for p_str in write_harness_config(project_dir, harness, base_url, ctx_window, project_only=project_only):
         try:
             rel = str(Path(p_str).relative_to(project_dir))
             created.append(rel)
@@ -719,17 +732,20 @@ def ensure_harness_installed(harness: str, auto_install: Optional[bool] = None) 
 # ============================================================================
 # Warm Detached Server Daemon Management (Ctrl+C safe!)
 # ============================================================================
-def probe_qwen4_health(host: str, port: int, timeout: float = 1.5) -> Tuple[str, Dict[str, Any]]:
+def probe_qwen4_health(host: str, port: int, timeout: float = 1.5, *, api_key: str = "") -> Tuple[str, Dict[str, Any]]:
     """
     Probe http://<host>:<port>/health.
     Returns ('qwen4_fast', data), ('other', {}), or ('free', {}).
     """
     check_host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
-    if ":" in check_host:
-        check_host = f"[{check_host}]"
-    url = f"http://{check_host}:{port}/health"
+    url_host = f"[{check_host}]" if ":" in check_host else check_host
+    url = f"http://{url_host}:{port}/health"
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:
+        req = urllib.request.Request(url)
+        if api_key:
+            # Do not forward credentials if a different server redirects the probe.
+            req.add_unredirected_header("Authorization", f"Bearer {api_key}")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             if resp.status == 200:
                 try:
                     data = json.loads(resp.read().decode("utf-8"))
@@ -994,6 +1010,65 @@ def show_daemon_status(port_override: Optional[int] = None) -> None:
     print("\n".join(lines))
 
 
+def _check_daemon_identity(data: Dict[str, Any], track: str, prec_flag: str, models_dir: str,
+                           host: str, port: int, api_key: str, *, pid: Optional[int] = None) -> None:
+    live_track = data.get("track")
+    mismatches = []
+    if live_track not in ("nvfp4", "ud_iq4_xs", "iq3_xxs", "metal") or (track != "auto" and track != live_track):
+        mismatches.append("track")
+    live_models = data.get("models_dir")
+    if not isinstance(live_models, str) or not Path(live_models).is_absolute() or Path(live_models) != Path(models_dir):
+        mismatches.append("models_dir")
+    if live_track == "nvfp4":
+        precision = "fp4" if prec_flag == "--fp4" else "fp6"
+        if data.get("precision") != precision:
+            mismatches.append("precision")
+    expected_host = "127.0.0.1" if host.lower() == "localhost" else host
+    live_host = data.get("host")
+    if live_host not in (host, expected_host):
+        mismatches.append("host")
+    live_pid = data.get("pid")
+    if type(live_pid) is not int or live_pid <= 0 or (pid is not None and live_pid != pid):
+        mismatches.append("pid")
+    if api_key and data.get("api_key_valid") is not True:
+        mismatches.append("API key")
+    if mismatches:
+        sys.exit(f"ERROR: Cannot establish a matching qwen4_fast daemon on port {port} "
+                 f"(different or unknown {', '.join(mismatches)}). "
+                 "Stop the existing server explicitly or choose another port.")
+
+
+def _cleanup_failed_launch(proc: subprocess.Popen, record: Dict[str, Any]) -> None:
+    # The Popen handle belongs to this launch. Never signal a PID reported by /health.
+    try:
+        if proc.poll() is not None:
+            return
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], check=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+        else:
+            os.killpg(proc.pid, signal.SIGTERM)
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            if proc.poll() is None:
+                if os.name == "nt":
+                    proc.kill()
+                else:
+                    os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=5)
+    except (OSError, subprocess.SubprocessError) as exc:
+        if proc.poll() is not None:
+            return
+        # Retain ownership evidence without replacing a previously recorded daemon.
+        pending = SERVER_FILE.with_name(f"server-starting-{proc.pid}.json") if SERVER_FILE.exists() else SERVER_FILE
+        try:
+            _save_json(pending, {**record, "status": "startup_failed"})
+            print(f"  WARNING: Could not clean up launched PID {proc.pid}: {exc}. Recorded in {pending}.", file=sys.stderr)
+        except OSError as save_error:
+            print(f"  WARNING: Launched PID {proc.pid} may still be running. Could not record it: {save_error}.", file=sys.stderr)
+
+
 def start_or_reuse_daemon(
     serve_script: Path,
     models_dir: str,
@@ -1009,8 +1084,10 @@ def start_or_reuse_daemon(
     and stream live loading progress until /health returns 200.
     Returns (active_port, health_data, started_new).
     """
-    st, data = probe_qwen4_health(host, port)
+    models_dir = str(Path(models_dir).expanduser().resolve())
+    st, data = probe_qwen4_health(host, port, api_key=api_key)
     if st == "qwen4_fast":
+        _check_daemon_identity(data, track, prec_flag, models_dir, host, port, api_key)
         print(f"  ✓ Reusing warm qwen4_fast server on http://127.0.0.1:{port} ({data.get('backend', 'ready')})", flush=True)
         return port, data, False
 
@@ -1031,62 +1108,57 @@ def start_or_reuse_daemon(
         serve_cmd.append(prec_flag)
 
     STATE_DIR.mkdir(parents=True, exist_ok=True)
-    log_f = open(SERVER_LOG, "w", encoding="utf-8")
     popen_kw: Dict[str, Any] = {
-        "stdout": log_f,
         "stderr": subprocess.STDOUT,
         "stdin": subprocess.DEVNULL,
+        "env": dict(os.environ, QWEN4_API_KEY=api_key),
     }
-    if api_key:
-        popen_kw["env"] = dict(os.environ, QWEN4_API_KEY=api_key)
     if os.name == "nt":
         popen_kw["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | getattr(subprocess, "DETACHED_PROCESS", 0)
     else:
         popen_kw["start_new_session"] = True
 
     print(f"  Starting local Qwen4-35B-A3B engine on http://127.0.0.1:{port} (streaming boot log)...", flush=True)
-    proc = subprocess.Popen(serve_cmd, **popen_kw)
+    with open(SERVER_LOG, "w", encoding="utf-8") as log_f:
+        proc = subprocess.Popen(serve_cmd, stdout=log_f, **popen_kw)
 
-    # Stream live loading lines from SERVER_LOG while waiting for /health
-    t0 = time.monotonic()
-    last_pos = 0
-    while time.monotonic() - t0 < 240.0:
-        # Print any new log lines so the user never stares at a frozen screen!
-        try:
-            with open(SERVER_LOG, "r", encoding="utf-8", errors="replace") as rf:
-                rf.seek(last_pos)
-                chunk = rf.read()
-                if chunk:
+    accepted = False
+    record = {"pid": proc.pid, "port": port, "host": host, "models_dir": models_dir, "track": track}
+    try:
+        t0 = time.monotonic()
+        last_pos = 0
+        while time.monotonic() - t0 < 240.0:
+            try:
+                with open(SERVER_LOG, "r", encoding="utf-8", errors="replace") as rf:
+                    rf.seek(last_pos)
+                    chunk = rf.read()
                     last_pos = rf.tell()
                     for ln in chunk.splitlines():
                         s = ln.strip()
                         if s and not s.startswith("[http]"):
                             print(f"    {s}", flush=True)
-        except Exception:
-            pass
+            except OSError:
+                pass
 
-        if proc.poll() is not None:
-            log_f.close()
-            tail = "\n".join(SERVER_LOG.read_text(encoding="utf-8", errors="replace").splitlines()[-30:])
-            sys.exit(f"\nERROR: qwen4_fast server exited during boot (code {proc.returncode}). Log ({SERVER_LOG}):\n{tail}")
+            if proc.poll() is not None:
+                tail = "\n".join(SERVER_LOG.read_text(encoding="utf-8", errors="replace").splitlines()[-30:])
+                sys.exit(f"\nERROR: qwen4_fast server exited during boot (code {proc.returncode}). Log ({SERVER_LOG}):\n{tail}")
 
-        cur_st, cur_data = probe_qwen4_health(host, port, timeout=1.0)
-        if cur_st == "qwen4_fast":
-            log_f.close()
-            _save_json(SERVER_FILE, {
-                "pid": int(cur_data.get("pid") or proc.pid),
-                "port": port,
-                "host": host,
-                "track": cur_data.get("track", track),
-                "max_seq": int(cur_data.get("max_seq") or 65536),
-                "models_dir": models_dir,
-            })
-            return port, cur_data, True
-        time.sleep(0.4)
+            cur_st, cur_data = probe_qwen4_health(host, port, timeout=1.0, api_key=api_key)
+            if cur_st == "qwen4_fast":
+                _check_daemon_identity(cur_data, track, prec_flag, models_dir, host, port, api_key, pid=proc.pid)
+                record.update(track=cur_data["track"], precision=cur_data.get("precision"),
+                              max_seq=int(cur_data.get("max_seq") or 65536))
+                _save_json(SERVER_FILE, record)
+                accepted = True
+                return port, cur_data, True
+            time.sleep(0.4)
 
-    log_f.close()
-    tail = "\n".join(SERVER_LOG.read_text(encoding="utf-8", errors="replace").splitlines()[-30:])
-    sys.exit(f"\nERROR: Timed out after 240s waiting for server on port {port}. Last log lines ({SERVER_LOG}):\n{tail}")
+        tail = "\n".join(SERVER_LOG.read_text(encoding="utf-8", errors="replace").splitlines()[-30:])
+        sys.exit(f"\nERROR: Timed out after 240s waiting for server on port {port}. Last log lines ({SERVER_LOG}):\n{tail}")
+    finally:
+        if not accepted:
+            _cleanup_failed_launch(proc, record)
 
 
 # ============================================================================
@@ -2250,33 +2322,31 @@ def cmd_update(repo_root: Path, argv: List[str]) -> None:
         print("  Daemon was stopped for the update. Restart anytime with: qwen4", flush=True)
 
 
-def install_qwen4_cli_shim(repo_root: Path, py_bin: str) -> Optional[Path]:
-    """Install a lightweight Day-2 `qwen4` command into ~/.local/bin (or ~/.qwen4_fast/bin on Windows)."""
+def install_qwen4_cli_shim(repo_root: Path, py_bin: str) -> Path:
+    """Install a lightweight Day-2 `qwen4` command, backing up changed launchers."""
     if os.name == "nt":
-        bin_dir = STATE_DIR / "bin"
-        bin_dir.mkdir(parents=True, exist_ok=True)
-        shim = bin_dir / "qwen4.cmd"
-        shim.write_text(
+        shim = STATE_DIR / "bin" / "qwen4.cmd"
+        text = (
             "@echo off\r\n"
             "rem qwen4 Day-2 CLI: connect | doctor | update | status | stop | opencode | chat | --phone\r\n"
-            f'"{py_bin}" "{repo_root / "tools" / "scaffold.py"}" %*\r\n',
-            encoding="utf-8",
+            f'"{py_bin}" "{repo_root / "tools" / "scaffold.py"}" %*\r\n'
         )
-        return shim
-    bin_dir = Path.home() / ".local" / "bin"
-    try:
-        bin_dir.mkdir(parents=True, exist_ok=True)
-        shim = bin_dir / "qwen4"
-        shim.write_text(
+    else:
+        shim = Path.home() / ".local" / "bin" / "qwen4"
+        text = (
             "#!/usr/bin/env bash\n"
             "# qwen4 Day-2 CLI: connect | doctor | update | status | stop | opencode | chat | --phone\n"
-            f'exec "{py_bin}" "{repo_root / "tools" / "scaffold.py"}" "$@"\n',
-            encoding="utf-8",
+            f'exec "{py_bin}" "{repo_root / "tools" / "scaffold.py"}" "$@"\n'
         )
-        shim.chmod(0o755)
-        return shim
-    except OSError:
-        return None
+    if shim.is_symlink():
+        raise ConfigError(f"Refusing to replace symbolic link {shim}.")
+    try:
+        _write_config(shim, text)
+        if os.name != "nt":
+            shim.chmod(0o755)
+    except OSError as exc:
+        raise ConfigError(f"Cannot install CLI shim {shim}: {exc}") from exc
+    return shim
 
 
 def main() -> None:
@@ -2348,6 +2418,8 @@ def main() -> None:
     ap.add_argument("--dry-run", action="store_true", help="Scaffold files without booting the GPU server")
     args = ap.parse_args(argv)
 
+    if args.dry_run and (args.stop or args.status or args.install_shim or args.collect_choices):
+        ap.error("--dry-run is only for project scaffolding")
     if args.stop:
         if not stop_daemon(allow_manual=True, port_override=args.port):
             sys.exit(1)
@@ -2355,8 +2427,6 @@ def main() -> None:
     if args.status:
         show_daemon_status(port_override=args.port)
         return
-    if args.port is None:
-        args.port = 8080
     if args.install_shim:
         p = install_qwen4_cli_shim(repo_root, sys.executable)
         if p:
@@ -2374,6 +2444,8 @@ def main() -> None:
         return
 
     prev = _load_json(STATE_FILE)
+    if args.port is None:
+        args.port = int(prev.get("port") or 8080)
     if args.apply_choices and Path(args.apply_choices).exists():
         choices = _load_json(Path(args.apply_choices))
         harness = choices.get("harness", args.harness)
@@ -2390,6 +2462,16 @@ def main() -> None:
         project_raw = choices["project"]
         phone = bool(choices["phone"])
 
+    track = args.track if args.track != "auto" else prev.get("track", "auto")
+    prec_flag = "--fp4" if args.fp4 else ("--fp6" if args.fp6 else prev.get("prec_flag", "--fp6"))
+    project_dir = resolve_project_dir(project_raw, repo_root)
+    if args.dry_run:
+        ctx_win = 262144 if track == "nvfp4" else (16384 if track == "metal" else 65536)
+        base_url = f"http://127.0.0.1:{args.port}/v1"
+        created = scaffold_project_files(project_dir, harness, base_url, ctx_win, project_only=True)
+        print(f"[dry-run] harness={harness} project={project_dir} ctx={ctx_win} created={created}")
+        return
+
     # Resolve models_dir cleanly without ever duplicating weights
     models_dir = args.models_dir or prev.get("models_dir")
     if not models_dir:
@@ -2402,33 +2484,9 @@ def main() -> None:
         except Exception:
             models_dir = str(repo_root / "models")
 
-    track = args.track if args.track != "auto" else prev.get("track", "auto")
-    prec_flag = "--fp4" if args.fp4 else ("--fp6" if args.fp6 else prev.get("prec_flag", "--fp6"))
-    project_dir = resolve_project_dir(project_raw, repo_root)
-
-    # Save choices for instant Day-2 relaunch!
-    st = _load_json(STATE_FILE)
-    st.update({
-        "harness": harness,
-        "project_dir": str(project_dir),
-        "models_dir": str(models_dir),
-        "track": track,
-        "prec_flag": prec_flag,
-        "port": args.port,
-        "phone": phone,
-    })
-    _save_json(STATE_FILE, st)
-    install_qwen4_cli_shim(repo_root, sys.executable)
-
-    if args.dry_run:
-        ctx_win = 262144 if track == "nvfp4" else (16384 if track == "metal" else 65536)
-        base_url = f"http://127.0.0.1:{args.port}/v1"
-        created = scaffold_project_files(project_dir, harness, base_url, ctx_win)
-        print(f"[dry-run] harness={harness} project={project_dir} ctx={ctx_win} created={created}")
-        return
-
+    models_dir = str(Path(models_dir).expanduser().resolve())
     bind_host = "0.0.0.0" if phone else args.host
-    api_key = _ensure_api_token() if (phone or bind_host not in ("127.0.0.1", "localhost")) else ""
+    api_key = _ensure_api_token(persist=False) if (phone or bind_host not in ("127.0.0.1", "localhost")) else ""
 
     serve_script = repo_root / "tools" / "serve.py"
     active_port, health_data, _ = start_or_reuse_daemon(
@@ -2440,6 +2498,21 @@ def main() -> None:
         port=args.port,
         api_key=api_key,
     )
+    # Persist choices only when the requested daemon is confirmed healthy.
+    st = _load_json(STATE_FILE)
+    st.update({
+        "harness": harness,
+        "project_dir": str(project_dir),
+        "models_dir": models_dir,
+        "track": health_data["track"],
+        "prec_flag": prec_flag,
+        "port": active_port,
+        "phone": phone,
+    })
+    if api_key:
+        st["phone_api_key"] = api_key
+    _save_json(STATE_FILE, st)
+    install_qwen4_cli_shim(repo_root, sys.executable)
     launch_harness_session(
         harness=harness,
         project_dir=project_dir,

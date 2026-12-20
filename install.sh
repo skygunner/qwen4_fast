@@ -19,7 +19,7 @@ main() {
 
   if [[ -d "${install_dir}/.git" ]]; then
     echo "  Updating existing install in ${install_dir}..."
-    git -C "${install_dir}" pull --ff-only -q 2>/dev/null || true
+    git -C "${install_dir}" pull --ff-only
   else
     echo "  Cloning qwen4_fast into ${install_dir}..."
     git clone --depth 1 -q "${repo_url}" "${install_dir}"

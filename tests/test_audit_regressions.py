@@ -21,13 +21,17 @@ class AuditTests(unittest.TestCase):
 
     def test_phone_secret_stays_out_of_argv_and_server_json(self):
         server = self.root / "server.json"
+        models = str(self.root / "models")
+        health = {"pid": 42, "track": "iq3_xxs", "models_dir": models,
+                  "precision": None, "host": "0.0.0.0", "api_key_valid": True}
         with patch.multiple(scaffold, STATE_DIR=self.root, SERVER_FILE=server,
                             STATE_FILE=self.root / "state.json", SERVER_LOG=self.root / "log"), \
-             patch.object(scaffold, "probe_qwen4_health", side_effect=[("free", {}), ("qwen4_fast", {"pid": 42})]), \
+             patch.object(scaffold, "probe_qwen4_health", side_effect=[("free", {}), ("qwen4_fast", health)]), \
              patch.object(scaffold.subprocess, "Popen") as spawn:
+            spawn.return_value.pid = 42
             spawn.return_value.poll.return_value = None
             secret = scaffold._ensure_api_token()
-            scaffold.start_or_reuse_daemon(Path("serve.py"), "models", "iq", "", "0.0.0.0", 8080, secret)
+            scaffold.start_or_reuse_daemon(Path("serve.py"), models, "iq3_xxs", "", "0.0.0.0", 8080, secret)
             self.assertNotIn(secret, spawn.call_args.args[0])
             self.assertEqual(spawn.call_args.kwargs["env"]["QWEN4_API_KEY"], secret)
             self.assertNotIn(secret, server.read_text())

@@ -589,7 +589,7 @@ else
   fi
 
   # Ensure libcublas.so.12 / libcudart.so.12 are resolvable even without system CUDA Toolkit
-  if [[ -x "./${TARGET_BIN}" ]] && command -v ldd >/dev/null 2>&1 && ldd "./${TARGET_BIN}" 2>/dev/null | grep -q "libcublas.*not found"; then
+  if [[ -x "./${TARGET_BIN}" ]] && command -v ldd >/dev/null 2>&1 && ldd "./${TARGET_BIN}" 2>/dev/null | grep "libcublas.*not found" >/dev/null; then
     echo "  Installing lightweight CUDA runtime wheels (nvidia-cublas-cu12) into Python runtime..."
     "${PY_BIN}" -m pip install -q --prefer-binary nvidia-cublas-cu12 nvidia-cuda-runtime-cu12 2>/dev/null || true
   fi

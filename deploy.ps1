@@ -8,11 +8,11 @@
 .DESCRIPTION
   Fast, resumable, zero-double-download Windows onboarding:
     1. Detects highest-VRAM NVIDIA GPU & VRAM automatically.
-    2. Syncs latest launcher scripts (serve.py, scaffold.py, download_weights.py, chat_ui.html).
-    3. Collects your client/harness, project folder, and phone QR choices UP FRONT (~8s)
-       and installs missing CLI tools before the big weight download.
-    4. Downloads SHA-256-verified prebuilt Windows engine + CUDA runtime DLLs (zero Visual Studio
+    2. Downloads SHA-256-verified prebuilt Windows engine + CUDA runtime DLLs (zero Visual Studio
        / CUDA Toolkit) with tag-tracked automatic upgrades & .prev backup before swap.
+    3. Syncs launcher scripts to the installed release tag (serve.py, scaffold.py, download_weights.py, chat_ui.html).
+    4. Collects your client/harness, project folder, and phone QR choices (~8s)
+       and installs missing CLI tools before the big weight download.
     5. Downloads weights into a shared cache (~/.qwen4_fast/models) with true GiB / MB/s / ETA
        and automatic resume (never downloads twice even if re-run or re-cloned).
 #>
@@ -183,6 +183,47 @@ function Backup-AndSwapFile([string]$SrcFile, [string]$DestFile) {
     Move-Item -Path $SrcFile -Destination $DestFile -Force
 }
 
+function Publish-LauncherFile([string]$SrcFile, [string]$DestFile) {
+    if (Test-Path -LiteralPath $DestFile) {
+        $item = Get-Item -LiteralPath $DestFile -Force
+        if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Refusing to replace unsafe launcher path $DestFile."
+        }
+        if ((Get-FileHash -LiteralPath $SrcFile).Hash -eq (Get-FileHash -LiteralPath $DestFile).Hash) { return }
+        $backup = "$DestFile.bak.$([Guid]::NewGuid().ToString('N'))"
+        [IO.File]::Replace($SrcFile, $DestFile, $backup)
+        Write-Host "  Previous file saved: $backup"
+    } else {
+        [IO.File]::Move($SrcFile, $DestFile)
+    }
+}
+
+function Sync-ReleaseLaunchers([string]$Tag) {
+    if (-not $Tag -or $Tag -eq 'local-source') {
+        throw "Cannot establish a launcher version for the installed binary. Set QWEN4_RELEASE_TAG to a compatible release and re-run."
+    }
+    $tagRef = [Uri]::EscapeDataString($Tag)
+    $rawBase = "https://raw.githubusercontent.com/$RepoOwner/$RepoName/$tagRef"
+    $stage = Join-Path $InstallDir ".qwen4_launchers_$([Guid]::NewGuid().ToString('N'))"
+    $files = @("tools/serve.py", "tools/scaffold.py", "tools/download_weights.py", "tools/chat_ui.html", "profiles/expert_profile_q4ep.bin")
+    $savedProgress = $ProgressPreference
+    $ProgressPreference = 'SilentlyContinue'
+    try {
+        Write-Host "  Syncing launcher scripts from $Tag into $InstallDir ..."
+        foreach ($rel in $files) {
+            $src = Join-Path $stage $rel
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $src) | Out-Null
+            Invoke-WebRequest -UseBasicParsing "$rawBase/$rel" -OutFile $src
+        }
+        foreach ($rel in $files) {
+            Publish-LauncherFile -SrcFile (Join-Path $stage $rel) -DestFile (Join-Path $InstallDir $rel)
+        }
+    } finally {
+        $ProgressPreference = $savedProgress
+        Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 $RepoOwner    = if ($env:QWEN4_REPO_OWNER) { $env:QWEN4_REPO_OWNER } else { "skygunner" }
 $RepoName     = if ($env:QWEN4_REPO_NAME)  { $env:QWEN4_REPO_NAME }  else { "qwen4_fast" }
 $HfRepo       = if ($env:QWEN4_HF_REPO)    { $env:QWEN4_HF_REPO }    else { "chenwainuo/Qwen4-35B-A3B-qwen4_fast" }
@@ -190,7 +231,6 @@ $InstallDir   = if ($env:QWEN4_DIR)        { $env:QWEN4_DIR }        else { Join
 $Port         = if ($env:QWEN4_PORT)       { $env:QWEN4_PORT }       else { "8080" }
 $PinnedTag    = if ($env:QWEN4_RELEASE_TAG) { $env:QWEN4_RELEASE_TAG.Trim() } else { "" }
 $ForceUpgrade = ($env:QWEN4_FORCE_BINARY_UPDATE -eq "1") -or ($CliArgs -contains "--force-upgrade") -or ($CliArgs -contains "-ForceUpgrade")
-$RawBase      = "https://raw.githubusercontent.com/$RepoOwner/$RepoName/main"
 
 Write-Host ""
 Write-Host "=== qwen4_fast Windows Setup ===" -ForegroundColor Green
@@ -246,7 +286,7 @@ if ($CcMajor -ge 12 -and $VramMb -ge 28000) {
 }
 Write-Host "  Track  : $Track (auto-matched to your GPU)"
 
-# 2. Sync launcher & UI scripts (always ensure scaffold.py & download_weights.py exist!)
+# 2. Locate the installation directory.
 if (Test-Path (Join-Path (Get-Location) ".git")) {
     if (Test-Path (Join-Path (Get-Location) "tools\scaffold.py")) {
         $InstallDir = (Get-Location).Path
@@ -257,15 +297,6 @@ New-Item -ItemType Directory -Force -Path (Join-Path $InstallDir "tools") | Out-
 New-Item -ItemType Directory -Force -Path (Join-Path $InstallDir "profiles") | Out-Null
 
 $prevProg = $ProgressPreference
-$ProgressPreference = 'SilentlyContinue'
-if (-not (Test-Path (Join-Path $InstallDir ".git"))) {
-    Write-Host "[1/4] Syncing latest launcher scripts into $InstallDir ..."
-    foreach ($rel in @("tools/serve.py", "tools/scaffold.py", "tools/download_weights.py", "tools/chat_ui.html", "profiles/expert_profile_q4ep.bin")) {
-        $dest = Join-Path $InstallDir ($rel -replace "/", "\")
-        Invoke-WebRequest -UseBasicParsing "$RawBase/$rel" -OutFile $dest
-    }
-}
-$ProgressPreference = $prevProg
 Set-Location $InstallDir
 
 # 3. Ensure Python 3 + lightweight tokenizer deps (no PyTorch, no transformers!)
@@ -297,17 +328,14 @@ if (-not $Py) {
     }
 }
 
-# 4. Collect interactive harness / project / phone choices UP FRONT (~8s) before large downloads!
+# 4. Locate persisted binary version and setup choices file.
 $StateDir = Join-Path $HOME ".qwen4_fast"
 New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
 $StateFile = Join-Path $StateDir "state.json"
 $ChoicesFile = Join-Path $StateDir "pending_choices.json"
-& $Py (Join-Path $InstallDir "tools\scaffold.py") --collect-choices $ChoicesFile
-Assert-Ok "Interactive setup"
-
 # 5. Install lightweight tokenizer deps + SHA-256-verified prebuilt Windows engine binary (with auto-upgrade)
 Write-Host ""
-Write-Host "[2/4] Setting up lightweight tokenizer packages & Windows engine ($BinName)..."
+Write-Host "[1/4] Setting up lightweight tokenizer packages & Windows engine ($BinName)..."
 & $Py -c "import tokenizers, jinja2, huggingface_hub, hf_xet" 2>$null
 if ($LASTEXITCODE -ne 0) {
     & $Py -m pip install -q --prefer-binary tokenizers jinja2 huggingface_hub hf-xet
@@ -435,6 +463,14 @@ if ($NeedDownload) {
     }
 }
 
+# Use the version actually installed, including when an upgrade fell back to the previous binary.
+Write-Host "[2/4] Setting up launchers & collecting client choices..."
+if (-not (Test-Path (Join-Path $InstallDir ".git"))) {
+    Sync-ReleaseLaunchers -Tag (Read-StateBinaryTag $StateFile)
+}
+& $Py (Join-Path $InstallDir "tools\scaffold.py") --collect-choices $ChoicesFile
+Assert-Ok "Interactive setup"
+
 # 6. Zero-double-download resumable weights with aggregate GiB / MB/s / ETA!
 Write-Host ""
 Write-Host "[3/4] Checking & downloading pre-packed $Track weights..."
@@ -444,13 +480,20 @@ $ModelsDir = $resJson.models_dir
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 # 7. Install Day-2 `qwen4.cmd` shim + UTF-8 Desktop shortcut
-& $Py (Join-Path $InstallDir "tools\scaffold.py") --install-shim | Out-Null
+& $Py (Join-Path $InstallDir "tools\scaffold.py") --install-shim
+Assert-Ok "Installing CLI shim"
 $Desktop = [Environment]::GetFolderPath("Desktop")
 if ($Desktop -and (Test-Path $Desktop)) {
     $CmdPath = Join-Path $Desktop "Start qwen4_fast.cmd"
     $CmdContent = "@echo off`r`nchcp 65001 >nul`r`ncd /d `"$InstallDir`"`r`n`"$Py`" tools\scaffold.py --models-dir `"$ModelsDir`" $ExtraServeArgs --port $Port`r`npause`r`n"
-    [System.IO.File]::WriteAllText($CmdPath, $CmdContent, (New-Object System.Text.UTF8Encoding($false)))
-    Write-Host "  Desktop launcher saved: $CmdPath" -ForegroundColor Green
+    $tmpCmd = "$CmdPath.$([Guid]::NewGuid().ToString('N')).tmp"
+    try {
+        [System.IO.File]::WriteAllText($tmpCmd, $CmdContent, (New-Object System.Text.UTF8Encoding($false)))
+        Publish-LauncherFile -SrcFile $tmpCmd -DestFile $CmdPath
+        Write-Host "  Desktop launcher saved: $CmdPath" -ForegroundColor Green
+    } finally {
+        Remove-Item -LiteralPath $tmpCmd -Force -ErrorAction SilentlyContinue
+    }
 }
 
 Write-Host ""
