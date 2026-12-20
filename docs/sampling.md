@@ -19,7 +19,7 @@ The HTTP server can split one reply into multiple native generations. The origin
 
 A worker advertising `sample_history` and `sample_penalties` can receive `GEN_SPC` or `GEN_DSPC`. These extend `GEN_SP` and `GEN_DSP` with an output suffix length between `min_p` and the stop ID list. A continuation requiring output counts fails explicitly if the worker lacks support. Update the CUDA engine and server together.
 
-An explicitly supplied HTTP temperature also applies to a forced answer. With automatic temperatures, thinking uses 1.0 and the forced answer uses 0.7. Signed negative seeds are converted to unsigned 64-bit values modulo 2^64 before IPC. Each native generation initializes its own generator with the specified seed. Two stages therefore need not draw the same random sequence as one uninterrupted generation.
+An explicitly supplied HTTP temperature also applies to a forced answer. With automatic temperatures, thinking uses 1.0 and the forced answer uses 0.7. Signed negative seeds are converted to unsigned 64-bit values modulo 2^64 before IPC. For sampled multi-stage replies, workers advertising `sample_rng_resume` use one seed per reply and resume at the number of draws consumed by previously emitted tokens. This includes splits without penalties. Injected text and single-candidate choices do not advance the stream. Identical random draws only imply identical sampled tokens if the candidate distributions also match. Older workers retain per-command seeding. See [native stdin](native-stdin.md) for the wire format.
 
 ## Verification
 

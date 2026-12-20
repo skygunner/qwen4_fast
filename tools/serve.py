@@ -1301,6 +1301,7 @@ class EngineWorker:
         self.delta_prompt_supported = False
         self.sample_penalties_supported = False
         self.sample_history_supported = False
+        self.sample_rng_supported = False
         self._last_prompt_arr: Optional[array.array] = None
         self.start()
 
@@ -1365,6 +1366,7 @@ class EngineWorker:
         self.delta_prompt_supported = False
         self.sample_penalties_supported = False
         self.sample_history_supported = False
+        self.sample_rng_supported = False
         self._last_prompt_arr = None
         for line in _engine_lines(self.proc):
             if not line:
@@ -1381,6 +1383,7 @@ class EngineWorker:
                 self.delta_prompt_supported = "delta_prompt" in caps
                 self.sample_penalties_supported = "sample_penalties" in caps
                 self.sample_history_supported = "sample_history" in caps
+                self.sample_rng_supported = "sample_rng_resume" in caps
                 print(
                     f"[serve] Engine caps: {' '.join(sorted(caps))}"
                     f" (cancel={'on' if self.cancel_supported else 'off'},"
@@ -1456,6 +1459,7 @@ class EngineWorker:
         repetition_penalty: float = 1.0,
         min_p: float = 0.0,
         generated_suffix: int = 0,
+        rng_offset: Optional[int] = None,
     ) -> Iterable[Tuple[str, Any]]:
         """
         Yield ('tokens', [id, ...]) as each speculative verify step completes,
@@ -1479,7 +1483,13 @@ class EngineWorker:
             if not 0 <= generated_suffix <= len(prompt_ids):
                 raise ValueError("Invalid generated suffix length")
 
+            if rng_offset is not None and not 0 <= rng_offset <= min(generated_suffix, 1048576):
+                raise ValueError("Invalid random draw offset")
+
             def format_request(delta: bool = False) -> str:
+                if rng_offset is not None and not (self.sampling_enabled and self.sample_rng_supported
+                                                   and self.sample_penalties_supported and self.sample_history_supported):
+                    raise RuntimeError("Continuation requires an engine with sample_rng_resume support")
                 command = "GEN_D" if delta else "GEN"
                 options = ""
                 if generated_suffix and not (self.sampling_enabled and self.sample_penalties_supported
@@ -1488,14 +1498,17 @@ class EngineWorker:
                 if self.sampling_enabled:
                     command += "S" if delta else "_S"
                     options = f" {temperature:.6g} {top_p:.6g} {int(top_k)} {eff_seed}"
-                    if self.sample_penalties_supported and (presence_penalty or frequency_penalty
+                    if self.sample_penalties_supported and (rng_offset is not None or presence_penalty or frequency_penalty
                                                             or repetition_penalty != 1 or min_p):
                         command += "P"
                         options += (f" {presence_penalty:.6g} {frequency_penalty:.6g}"
                                     f" {repetition_penalty:.6g} {min_p:.6g}")
-                        if generated_suffix:
+                        if generated_suffix or rng_offset is not None:
                             command += "C"
                             options += f" {generated_suffix}"
+                        if rng_offset is not None:
+                            command += "R"
+                            options += f" {rng_offset}"
                 if delta:
                     suffix = ",".join(map(str, prompt_ids[lcp:])) or "-"
                     payload = f"{lcp} {crc:08x} {suffix}"
@@ -1547,7 +1560,15 @@ class EngineWorker:
                     s = line.strip()
                     if not s:
                         continue
-                    if s.startswith("T "):
+                    if s.startswith("TR "):
+                        mask, _, csv = s[3:].partition(" ")
+                        ids = [int(x) for x in csv.split(",")]
+                        if rng_offset is None or len(mask) != len(ids) or set(mask) - {"0", "1"}:
+                            raise RuntimeError("Invalid engine RNG draw mask")
+                        yield ("sampled_tokens", (ids, mask))
+                    elif s.startswith("T "):
+                        if rng_offset is not None:
+                            raise RuntimeError("Missing engine RNG draw mask")
                         ids = [int(x) for x in s[2:].split(",") if x]
                         yield ("tokens", ids)
                     elif s.startswith("DONE "):
@@ -2260,12 +2281,18 @@ class ServerContext:
         close_len = 0
         temp = temperature
         extra_pen = pen_kw or {}
+        resume_rng = temperature > 0 and getattr(self.worker, "sample_rng_supported", False) is True
+        draws = 0
+        if resume_rng and seed is None:
+            seed = int.from_bytes(os.urandom(8), "little")
         while True:
             n_new = 0
             loop_hit = False
             stats: Dict[str, Any] = {}
             # Preserve prior output counts even when a natural answer spans the budget split.
-            if written and (extra_pen.get("presence_penalty") or extra_pen.get("frequency_penalty")):
+            if resume_rng:
+                extra_pen = dict(extra_pen, generated_suffix=len(written), rng_offset=draws)
+            elif written and (extra_pen.get("presence_penalty") or extra_pen.get("frequency_penalty")):
                 extra_pen = dict(extra_pen, generated_suffix=len(written))
             gen = self.worker.stream_tokens(
                 prompt_ids + written if written else prompt_ids, max_new, self.stop_ids,
@@ -2277,7 +2304,10 @@ class ServerContext:
                     if ev_type == "done":
                         stats = payload
                         break
-                    # A speculative burst must not carry the reply past max_new: drop what would
+                    # Commit only the prefix exposed to this reply, excluding speculative overshoot.
+                    if ev_type == "sampled_tokens":
+                        payload, mask = payload
+                        draws += mask[:max_new - n_new].count("1")
                     keep = payload[:max_new - n_new]
                     if not keep:
                         continue

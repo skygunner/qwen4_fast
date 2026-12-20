@@ -3599,7 +3599,7 @@ struct Qwen4IQEngine {
     // ========================================================================
     // High-Level Prefill & Generation Loops (nospec, dflash2, hybrid!)
     // ========================================================================
-    int64_t prefill(const std::vector<int64_t>& ids, std::mt19937_64* rng = nullptr,
+    int64_t prefill(const std::vector<int64_t>& ids, q4_sample::SamplingRng* rng = nullptr,
                     const q4_sample::TokenTracker* tracker = nullptr) {
         int N = (int)ids.size();
         if (ple_debug) {
@@ -3976,7 +3976,7 @@ struct Qwen4IQEngine {
         bool stream_tokens = false
     ) {
         const bool use_sampling = (enable_sampling && sample_cfg.needs_topk());
-        std::mt19937_64 rng(sample_cfg.seed);
+        q4_sample::SamplingRng rng(sample_cfg);
         q4_sample::TokenTracker tracker;
         if (use_sampling) tracker.init(prompt_ids, sample_cfg);
         double t0 = now_sec();
@@ -3989,7 +3989,7 @@ struct Qwen4IQEngine {
         out.reserve(max_new);
         auto is_stop = [&](int64_t t) { return std::find(stop_ids.begin(), stop_ids.end(), t) != stop_ids.end(); };
         out.push_back(tok);
-        if (stream_tokens) { printf("T %lld\n", (long long)tok); fflush(stdout); }
+        if (stream_tokens) rng.emit(&tok, 1);
         if (is_stop(tok) || max_new <= 1) { dec_sec = 1e-9; stream_stats_report("post-generate"); return out; }
 
         double td0 = now_sec();
@@ -4001,7 +4001,7 @@ struct Qwen4IQEngine {
     }
 
     void decode_nospec(std::vector<int64_t>& out, int max_new, const std::vector<int64_t>& stop_ids,
-                       bool stream_tokens, std::mt19937_64& rng, q4_sample::TokenTracker* tracker) {
+                       bool stream_tokens, q4_sample::SamplingRng& rng, q4_sample::TokenTracker* tracker) {
         int64_t tok = out.back();
         int ns_steps = 0;
         while ((int)out.size() < max_new && max_seq - cur_pos > 1) {
@@ -4031,7 +4031,7 @@ struct Qwen4IQEngine {
             }
             cur_pos += 1;
             out.push_back(tok);
-            if (stream_tokens) { printf("T %lld\n", (long long)tok); fflush(stdout); }
+            if (stream_tokens) rng.emit(&tok, 1);
             if (std::find(stop_ids.begin(), stop_ids.end(), tok) != stop_ids.end()) break;
         }
     }
@@ -4094,7 +4094,7 @@ struct Qwen4IQEngine {
         bool stream_tokens = false
     ) {
         const bool use_sampling = (enable_sampling && sample_cfg.needs_topk());
-        std::mt19937_64 rng(sample_cfg.seed);
+        q4_sample::SamplingRng rng(sample_cfg);
         q4_sample::TokenTracker tracker;
         if (use_sampling) tracker.init(prompt_ids, sample_cfg);
         double t0 = now_sec();
@@ -4109,7 +4109,7 @@ struct Qwen4IQEngine {
         auto is_stop = [&](int64_t t) { return std::find(stop_ids.begin(), stop_ids.end(), t) != stop_ids.end(); };
         out.push_back(anchor);
         hist.push_back(anchor);
-        if (stream_tokens) { printf("T %lld\n", (long long)anchor); fflush(stdout); }
+        if (stream_tokens) rng.emit(&anchor, 1);
         if (is_stop(anchor) || max_new <= 1) { dec_sec = 1e-9; avg_accept = 1.0; stream_stats_report("post-generate"); return out; }
 
         // Wave 4.5: 4-gram Multi-Slot Context Match + AIMD Adaptive Window (8 -> 16 -> 32 -> 64)!
@@ -4448,11 +4448,7 @@ struct Qwen4IQEngine {
                 if (is_stop(tok)) { stopped = true; break; }
             }
             if (stream_tokens && out.size() > prev_sz) {
-                printf("T ");
-                for (size_t k = prev_sz; k < out.size(); ++k)
-                    printf("%s%lld", (k > prev_sz) ? "," : "", (long long)out[k]);
-                printf("\n");
-                fflush(stdout);
+                rng.emit(out.data() + prev_sz, out.size() - prev_sz);
             }
             if (stopped) break;
             anchor = emitted[n_acc - 1];
@@ -4897,10 +4893,10 @@ int main(int argc, char** argv) {
         if (eng.has_dflash) eng.generate_spec(w_ids, 8, stop_ids, true, wp, wd, wa, false);
 #if defined(SIGUSR1)
         std::signal(SIGUSR1, q4_on_cancel_signal);
-        printf("CAPS cancel_sigusr1 delta_prompt sample_penalties%s\n", eng.enable_sampling ? " sample_history" : "");
+        printf("CAPS cancel_sigusr1 delta_prompt sample_penalties%s\n", eng.enable_sampling ? " sample_history sample_rng_resume" : "");
         fflush(stdout);
 #else
-        printf("CAPS delta_prompt sample_penalties%s\n", eng.enable_sampling ? " sample_history" : "");
+        printf("CAPS delta_prompt sample_penalties%s\n", eng.enable_sampling ? " sample_history sample_rng_resume" : "");
         fflush(stdout);
 #endif
         printf("READY\n");

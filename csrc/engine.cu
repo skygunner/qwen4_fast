@@ -4171,7 +4171,7 @@ struct Qwen4Engine {
         hist.reserve(prompt_ids.size() + max_new_tokens);
 
         const bool use_sampling = (enable_sampling && sample_cfg.needs_topk());
-        std::mt19937_64 rng(sample_cfg.seed);
+        q4_sample::SamplingRng rng(sample_cfg);
         q4_sample::TokenTracker tracker;
         if (use_sampling) tracker.init(prompt_ids, sample_cfg);
         const bool use_short_graph = (qsa_sparse && kv_mode != 0 && (int)prompt_ids.size() + max_new_tokens <= QSA_TOKEN_BUDGET + 3);
@@ -4255,7 +4255,7 @@ struct Qwen4Engine {
 
         std::vector<int64_t> gen;
         gen.push_back(next_tok);
-        if (stream_tokens) { printf("T %lld\n", (long long)next_tok); fflush(stdout); }
+        if (stream_tokens) rng.emit(&next_tok, 1);
 
         cudaGraphExec_t b1_g = use_short_graph ? graph_b1_short : graph_b1;
         auto t0 = std::chrono::high_resolution_clock::now();
@@ -4282,7 +4282,7 @@ struct Qwen4Engine {
                 next_tok = h_pred_pin[0];
             }
             gen.push_back(next_tok);
-            if (stream_tokens) { printf("T %lld\n", (long long)next_tok); fflush(stdout); }
+            if (stream_tokens) rng.emit(&next_tok, 1);
         }
         auto t1 = std::chrono::high_resolution_clock::now();
         double dt = std::chrono::duration<double>(t1 - t0).count();
@@ -4312,7 +4312,7 @@ struct Qwen4Engine {
         hist.reserve(prompt_ids.size() + max_new_tokens + 16);
 
         const bool use_sampling = (enable_sampling && sample_cfg.needs_topk());
-        std::mt19937_64 rng(sample_cfg.seed);
+        q4_sample::SamplingRng rng(sample_cfg);
         q4_sample::TokenTracker tracker;
         if (use_sampling) tracker.init(prompt_ids, sample_cfg);
         const bool use_short_graph = (qsa_sparse && kv_mode != 0 && (int)prompt_ids.size() + max_new_tokens <= QSA_TOKEN_BUDGET + 3);
@@ -4433,7 +4433,7 @@ struct Qwen4Engine {
 
         std::vector<int64_t> gen;
         gen.push_back(anchor_tok);
-        if (stream_tokens) { printf("T %lld\n", (long long)anchor_tok); fflush(stdout); }
+        if (stream_tokens) rng.emit(&anchor_tok, 1);
 
         int verify_steps = 0;
         int total_accepted = 0;
@@ -4651,11 +4651,7 @@ struct Qwen4Engine {
                 if (stop_ids.count(next_anchor)) hit_stop = true;
             }
             if (stream_tokens && gen.size() > prev_gen_sz) {
-                printf("T ");
-                for (size_t k = prev_gen_sz; k < gen.size(); ++k)
-                    printf("%s%lld", (k > prev_gen_sz) ? "," : "", (long long)gen[k]);
-                printf("\n");
-                fflush(stdout);
+                rng.emit(gen.data() + prev_gen_sz, gen.size() - prev_gen_sz);
             }
 
             anchor_tok = hit_stop ? PLE_EOS_TOKEN_ID : next_anchor;
@@ -5910,10 +5906,10 @@ int main(int argc, char** argv) {
         const auto default_sample = eng.sample_cfg;
 #if defined(SIGUSR1)
         std::signal(SIGUSR1, q4_on_cancel_signal);
-        printf("CAPS cancel_sigusr1 delta_prompt sample_penalties%s\n", eng.enable_sampling ? " sample_history" : "");
+        printf("CAPS cancel_sigusr1 delta_prompt sample_penalties%s\n", eng.enable_sampling ? " sample_history sample_rng_resume" : "");
         fflush(stdout);
 #else
-        printf("CAPS delta_prompt sample_penalties%s\n", eng.enable_sampling ? " sample_history" : "");
+        printf("CAPS delta_prompt sample_penalties%s\n", eng.enable_sampling ? " sample_history sample_rng_resume" : "");
         fflush(stdout);
 #endif
         printf("READY\n");

@@ -23,7 +23,15 @@ GEN_SPC nospec 32 0.7 0.9 32 123 1 0.5 1.1 0 3 - 7,8,7,7,11
 
 `stops` is a CSV list of token IDs or `-` for the worker defaults. A delta reuses the first `prefix_len` tokens of the previous accepted prompt, verifies their CRC32 as hexadecimal over little-endian int64 IDs, and appends `suffix_ids` (CSV or `-` for an empty suffix). The count can span both parts. On `ERR prefix_mismatch`, retry with `GEN_SPC`, the same count and the full prompt. Counts outside `0..len(full_prompt)` or malformed counts return `ERR bad_request`. A worker with sampling disabled rejects the new commands with `ERR sampling_disabled`.
 
-Each native generation starts a fresh random number generator from `seed`. A fixed seed restarts the sequence on every command, including continuations. Splitting a sampled generation across commands can therefore produce different tokens from an uninterrupted run.
+## Random stream position
+
+With `sample_rng_resume`, append `R` to either history command and insert the decimal draw offset after `count`. The first phase uses count and offset zero. Keep the same unsigned seed across all phases of one reply.
+
+    GEN_SPCR nospec 32 0.7 0.9 32 123 1 0.5 1.1 0 3 2 - 7,8,7,7,11
+
+For these commands the token record is `TR 101 7,7,11`. Each digit marks whether the corresponding token consumed a draw. Count only the ones in the accepted prefix of each record. Single-candidate choices and injected text consume no draws. The engine discards exactly the prior draw count from a freshly seeded MT19937-64 generator. Offsets above count or 1,048,576 are invalid. Delta retries use `GEN_DSPCR` followed by `GEN_SPCR` with the same count and offset.
+
+Commands without the R suffix still emit `T` records and restart from the seed.
 
 The legacy commands `GEN`, `GEN_D`, `GEN_S`, `GEN_DS`, `GEN_SP`, and `GEN_DSP` keep their original field order and start with zero prior output counts.
 

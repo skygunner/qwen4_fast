@@ -60,7 +60,25 @@ static void check_generation() {
         return error ? error : "";
     };
     const std::string args = " hybrid 4 0.5 0.9 32 123 1 0.5 1.1 0.01 ";
+    CHECK(parse("GEN_SPCR" + args + "0 0 - 7").empty(), "initial RNG request");
+    q4_sample::SamplingRng rng(req.sample);
+    q4_sample::SampleDist pair{2, {1, 2}, {0.5f, 0.5f}}, single{1, {3}, {1.0f}};
+    q4_sample::sample_from_dist(pair, rng);
+    q4_sample::sample_from_dist(single, rng);
+    q4_sample::sample_from_dist(pair, rng);
+    CHECK(rng.bits == "101", "single candidate skips draw");
+    CHECK(parse("GEN_DSPCR" + args + "3 2 - 3 eb0f6b01 -").empty(), "delta RNG continuation");
+    q4_sample::SamplingRng resumed(req.sample);
+    CHECK(resumed.engine == rng.engine, "resumed exact MT state");
+    for (int i = 0; i < 1000; ++i) {
+        if (q4_sample::sample_from_dist(pair, rng) != q4_sample::sample_from_dist(pair, resumed)) ++fails;
+    }
+    CHECK(rng.engine == resumed.engine, "continued draws across MT blocks");
+    for (std::string offset : {"-1", "2", "1x", "18446744073709551616"})
+        CHECK(parse("GEN_SPCR" + args + "1 " + offset + " - 7") == "bad_request", "invalid RNG offset");
+    CHECK(parse("GEN_SPCR" + args + "0 0 - 7", true, false) == "sampling_disabled", "disabled RNG");
     CHECK(parse("GEN_SPC" + args + "3 12,13 7,8,7,7,11").empty(), "full continuation");
+    CHECK(!req.sample.report_draws && !req.sample.rng_offset, "legacy RNG reset");
     CHECK(req.max_new == 4 && req.mode == "hybrid" && req.sample.seed == 123 && req.sample.top_k == 32 &&
           req.sample.temp == 0.5f && req.sample.top_p == 0.9f && req.sample.presence_penalty == 1.0f &&
           req.sample.frequency_penalty == 0.5f && req.sample.repetition_penalty == 1.1f && req.sample.min_p == 0.01f &&

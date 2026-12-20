@@ -9,16 +9,9 @@
 
 namespace q4_sample {
 
-static constexpr int SAMPLE_TOPK       = 64;
 static constexpr int SAMPLE_TOPK_PARTS = 64;   // 248320 / 64 = 3880 exact!
 static constexpr int SAMPLE_VOCAB_SIZE = 248320;
 static constexpr int SAMPLE_PART_LEN   = SAMPLE_VOCAB_SIZE / SAMPLE_TOPK_PARTS; // 3880
-
-struct SampleDist {
-    int   n = 0;
-    int   ids[SAMPLE_TOPK];
-    float probs[SAMPLE_TOPK];
-};
 
 // Order-preserving IEEE-754 float -> uint32 key (f1 > f2 iff key1 > key2 for all finite floats!)
 __device__ __forceinline__ uint32_t f32_to_sortable_u32(float f) {
@@ -407,22 +400,6 @@ inline SampleDist build_sample_dist(
         d.probs[i] = (float)(tmp[i] / sum2);
     }
     return d;
-}
-
-inline double rand_u01(std::mt19937_64& rng) {
-    // Canonical 53-bit uniform in [0, 1)
-    return (double)(rng() >> 11) * (1.0 / 9007199254740992.0);
-}
-
-inline int64_t sample_from_dist(const SampleDist& dist, std::mt19937_64& rng) {
-    if (dist.n <= 1) return (int64_t)dist.ids[0];
-    double u = rand_u01(rng);
-    double cum = 0.0;
-    for (int i = 0; i < dist.n; ++i) {
-        cum += (double)dist.probs[i];
-        if (u < cum) return (int64_t)dist.ids[i];
-    }
-    return (int64_t)dist.ids[dist.n - 1];
 }
 
 // Exact lossless Leviathan et al. (2023) speculative verification against deterministic draft q = delta(draft_tok):
