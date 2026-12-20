@@ -3369,45 +3369,67 @@
         throw new Error(errMsg);
       }
       const splitter = createThinkSplitter(cb.onReasoning || (() => {}), cb.onContent);
+      const dec = new TextDecoder('utf-8', { fatal: true });
+      const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
       const reader = resp.body.getReader();
-      const dec = new TextDecoder();
       let buf = '';
       const out = { usage: null, timings: null, finishReason: null };
       try {
-        outer: while (true) {
+        while (true) {
           const { done, value } = await reader.read();
-          if (done) break;
-          buf += dec.decode(value, { stream: true });
+          if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+          // Only EOF can terminate a final data line without a newline.
+          buf += done ? dec.decode() + '\n' : dec.decode(value, { stream: true });
           let idx;
-          while ((idx = buf.indexOf('\n')) >= 0) {
+          while ((idx = buf.search(/[\r\n]/)) >= 0) {
             const line = buf.slice(0, idx).trim();
             buf = buf.slice(idx + 1);
-            if (!line.startsWith('data:')) continue;
+            if (!line || line.startsWith(':') || /^(id|retry):|^event:\s*message$/.test(line)) continue;
+            if (!line.startsWith('data:')) throw new Error('Malformed chat stream event');
             const data = line.slice(5).trim();
-            if (data === '[DONE]') break outer;
+            if (data === '[DONE]') {
+              if (!out.finishReason) throw new Error('Incomplete chat stream (missing finish reason)');
+              return out;
+            }
             let obj;
-            try { obj = JSON.parse(data); } catch { continue; }
-            if (obj && obj.error) {
+            try { obj = JSON.parse(data); } catch { throw new Error('Malformed chat stream data'); }
+            if (obj?.error != null) {
               throw new Error(obj.error.message || (typeof obj.error === 'string' ? obj.error : JSON.stringify(obj.error)));
             }
-            const ch = obj.choices && obj.choices[0];
-            const d = (ch && ch.delta) || {};
+            const { choices, usage, timings } = obj ?? {};
+            if (!Array.isArray(choices) || choices.length > 1 || (!choices.length && !usage && !timings) ||
+                (usage != null && !isObject(usage)) || (timings != null && !isObject(timings))) {
+              throw new Error('Malformed chat stream chunk');
+            }
+            if (usage) out.usage = usage;
+            if (timings) out.timings = timings;
+            if (!choices.length) continue; // Usage-only chunk after the final choice.
+            const ch = choices[0];
+            if (out.finishReason || !isObject(ch) || (ch.index != null && ch.index !== 0)) {
+              throw new Error('Unexpected chat stream choice');
+            }
+            const d = ch.delta ?? (ch.finish_reason != null ? {} : null);
+            if (!isObject(d) || [d.content, d.reasoning_content, d.reasoning].some(v => v != null && typeof v !== 'string')) {
+              throw new Error('Malformed chat stream delta');
+            }
             const r = d.reasoning_content ?? d.reasoning;
             if (r && cb.onReasoning) cb.onReasoning(r);
             if (d.content) {
               if (cb.effort === 'off') cb.onContent(d.content);
               else splitter.push(d.content);
             }
-            if (ch && ch.finish_reason) out.finishReason = ch.finish_reason;
-            if (obj.usage) out.usage = obj.usage;
-            if (obj.timings) out.timings = obj.timings;
+            if (ch.finish_reason != null) {
+              if (!['stop', 'length', 'tool_calls'].includes(ch.finish_reason)) throw new Error('Invalid chat finish reason');
+              out.finishReason = ch.finish_reason;
+            }
           }
+          if (done) throw new Error('Chat stream ended before [DONE]');
         }
-        splitter.flush();
       } finally {
         try { await reader.cancel(); } catch {}
+        reader.releaseLock?.();
+        splitter.flush();
       }
-      return out;
     }
 
     async function runSearch(c, u, a) {
@@ -3418,7 +3440,6 @@
       updateComposerState();
       const timer = setTimeout(() => ctrl.abort('timeout'), 12000);
       const query = (u.content || '').replace(/\s+/g, ' ').trim().slice(0, 300);
-      let ok = true;
       try {
         const r = await fetch('/v1/search', { method: 'POST', headers: authHeaders(true), signal: ctrl.signal, body: JSON.stringify({ query, max_results: 5 }) });
         if (r.status === 404) u.search = { query, results: [], error: 'server has no /v1/search (update qwen4_fast)' };
@@ -3431,22 +3452,23 @@
             .map(x => ({ title: String(x.title || x.url).slice(0, 300), url: String(x.url), snippet: String(x.snippet || '').slice(0, 600) }));
           u.search = { query, results, error: results.length ? null : (d.error || 'no results') };
         }
-      } catch (err) {
-        if (ctrl.signal.aborted && ctrl.signal.reason !== 'timeout') ok = false;
+      } catch {
         u.search = { query, results: [], error: ctrl.signal.reason === 'timeout' ? 'timed out' : 'offline' };
       } finally {
         clearTimeout(timer);
         state.searchingNodeId = null;
         state.searchCtrl = null;
       }
-      persist(c);
-      if (!ok) {
+      // Stop cancels the turn even if the response won the fetch race. Timeouts still fall back to chat.
+      const stopped = ctrl.signal.aborted && ctrl.signal.reason !== 'timeout';
+      if (stopped) {
         u.search = null;
         a.stats = { stopped: true, totalSec: 0 };
         replaceMsgEl(c, a);
         updateComposerState();
       }
-      return ok;
+      persist(c);
+      return !stopped;
     }
 
     async function sendUserTurn(c, text, atts, useSearch, parentId, imgs, vids, mediaBackup) {
@@ -3584,7 +3606,7 @@
           },
         });
       } catch (err) {
-        if (err && err.name === 'AbortError') S.stopped = true;
+        if (ctrl.signal.aborted || err?.name === 'AbortError') S.stopped = true;
         else {
           a.error = String((err && err.message) || err || 'Network error');
           a.errorNoRetry = !!(err && err.noRetry);
@@ -3841,6 +3863,7 @@
         chip.querySelector('button').addEventListener('click', () => {
           state.images = state.images.filter(x => x.id !== a.id);
           renderAttachments();
+          updateContext();
           updateComposerState();
         });
         return chip;
@@ -3854,6 +3877,7 @@
         chip.querySelector('button').addEventListener('click', () => {
           state.videos = state.videos.filter(x => x.id !== a.id);
           renderAttachments();
+          updateContext();
           updateComposerState();
         });
         return chip;
@@ -4205,11 +4229,11 @@
       try {
         const messages = buildMessages(c, path);
         messages.push({ role: 'user', content: COMPACT_PROMPT });
-        await streamChat({ model: state.model, messages, stream: true, reasoning_effort: 'off', max_tokens: 1500 }, undefined, {
-          effort: 'off',
-          onContent: (t) => { out += t; },
-        });
-        out = out.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+        const { finishReason } = await streamChat({
+          model: state.model, messages, stream: true, reasoning_effort: 'off', max_tokens: 1500,
+        }, undefined, { onContent: t => { out += t; } });
+        if (finishReason !== 'stop') throw new Error(finishReason === 'length' ? 'summary truncated (max tokens)' : 'incomplete summary');
+        out = out.trim();
         if (!out) throw new Error('empty summary');
         c.compact = { afterId: last.id, summary: out, createdAt: Date.now(), fromTokens: before };
         touch(c);
