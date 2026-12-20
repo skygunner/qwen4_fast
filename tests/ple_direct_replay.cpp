@@ -6,6 +6,7 @@
 // Usage: ple_direct_replay --model qwen4_iq.q4iq --ple-gguf <table.gguf> --ids ids.txt
 //    --ids required --chunk 4096 [--cache-rows N] [--line N] [--repeat N]
 #include "csrc/ple_table_iq.hpp"
+#include "csrc/q4iq_file.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -21,30 +22,17 @@ static double now_s() {
 }
 
 static bool read_q4iq_meta(const std::string& path, int64_t mult[3], int64_t offs[16], int64_t vsz[16]) {
-    FILE* f = fopen(path.c_str(), "rb");
-    if (!f) { fprintf(stderr, "cannot open %s\n", path.c_str()); return false; }
-    Q4IQHeader hdr{};
-    if (fread(&hdr, sizeof(hdr), 1, f) != 1 || hdr.magic != Q4IQ_MAGIC) {
-        fprintf(stderr, "bad q4iq header %s\n", path.c_str()); fclose(f); return false;
-    }
-    std::vector<Q4IQTensorEntry> ents(hdr.n_tensors);
-    if (fread(ents.data(), sizeof(Q4IQTensorEntry), hdr.n_tensors, f) != hdr.n_tensors) {
-        fprintf(stderr, "short q4iq table\n"); fclose(f); return false;
-    }
-    bool got[3] = {false, false, false};
-    for (const auto& e : ents) {
-        std::string n(e.name, strnlen(e.name, sizeof(e.name)));
-        int idx = n == "ple.multipliers" ? 0 : n == "ple.offsets" ? 1 : n == "ple.vocab_sizes" ? 2 : -1;
-        if (idx < 0) continue;
-        size_t want = idx == 0 ? 3 * 8 : 16 * 8;
-        if (e.nbytes != want) { fprintf(stderr, "bad %s size\n", n.c_str()); fclose(f); return false; }
-        void* dst = idx == 0 ? (void*)mult : idx == 1 ? (void*)offs : (void*)vsz;
-        fseeko(f, (int64_t)e.offset, SEEK_SET);
-        if (fread(dst, 1, want, f) != want) { fprintf(stderr, "short %s\n", n.c_str()); fclose(f); return false; }
-        got[idx] = true;
-    }
-    fclose(f);
-    return got[0] && got[1] && got[2];
+    Q4IQFile file;
+    if (!file.try_open(path)) return false;
+    auto read = [&](const char* name, int64_t* dst, size_t count) {
+        if (!file.has(name) || file.entry(name).nbytes != count * sizeof(int64_t)) {
+            fprintf(stderr, "missing or invalid %s\n", name);
+            return false;
+        }
+        file.read_tensor_host(name, dst);
+        return true;
+    };
+    return read("ple.multipliers", mult, 3) && read("ple.offsets", offs, 16) && read("ple.vocab_sizes", vsz, 16);
 }
 
 static std::vector<int64_t> load_ids(const std::string& path, int line_no, int repeat) {

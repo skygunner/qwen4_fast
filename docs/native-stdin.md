@@ -1,0 +1,36 @@
+# Native generation and continuation commands
+
+With `--serve-stdin`, CUDA IQ and Blackwell workers advertise `sample_history` in `CAPS` when sampling is enabled, for example with `--allow-sampling`. Wait for `READY` before sending a request. Metal supports greedy `GEN` only.
+
+Each command selects one mode from `nospec`, `dflash2`, or `hybrid`. An unsupported mode returns `ERR invalid_mode`. Requesting speculative decoding without a loaded draft model returns `ERR missing_dflash`.
+
+## Continuing an output
+
+Use the following commands only when the worker advertises `sample_history`.
+
+```text
+GEN_SPC  mode max_new temp top_p top_k seed presence frequency repetition min_p count stops ids
+GEN_DSPC mode max_new temp top_p top_k seed presence frequency repetition min_p count stops prefix_len crc_hex suffix_ids
+```
+
+`count` is the number of tokens at the end of the full prompt that belong to the current output. Include all earlier generated tokens in this output and any injected closing note emitted as part of it. Exclude the original prompt and earlier turns. The engine seeds presence and frequency penalties from these last `count` IDs. Repetition still considers the entire prompt and newly emitted tokens.
+
+For example, if the original prompt is `7,8` and the prior output is `7,7,11`, send `count` equal to `3`.
+
+```text
+GEN_SPC nospec 32 0.7 0.9 32 123 1 0.5 1.1 0 3 - 7,8,7,7,11
+```
+
+`stops` is a CSV list of token IDs or `-` for the worker defaults. A delta reuses the first `prefix_len` tokens of the previous accepted prompt, verifies their CRC32 as hexadecimal over little-endian int64 IDs, and appends `suffix_ids` (CSV or `-` for an empty suffix). The count can span both parts. On `ERR prefix_mismatch`, retry with `GEN_SPC`, the same count and the full prompt. Counts outside `0..len(full_prompt)` or malformed counts return `ERR bad_request`. A worker with sampling disabled rejects the new commands with `ERR sampling_disabled`.
+
+Each native generation starts a fresh random number generator from `seed`. A fixed seed restarts the sequence on every command, including continuations. Splitting a sampled generation across commands can therefore produce different tokens from an uninterrupted run.
+
+The legacy commands `GEN`, `GEN_D`, `GEN_S`, `GEN_DS`, `GEN_SP`, and `GEN_DSP` keep their original field order and start with zero prior output counts.
+
+## Direct CLI
+
+IQ and Metal default to `nospec` without `--dflash` and `both` with it. Explicit speculative modes and comparisons require a drafter. Blackwell always loads a draft bundle, including in `nospec` mode.
+
+`both` compares `dflash2` to `nospec`. IQ and Metal also support `hybrid-both`, which compares `hybrid` to `nospec`. Blackwell supports `all`, which compares both speculative outputs to `nospec`. A mismatch or missing output for any prompt gives a nonzero exit status.
+
+All engines accept `--kv auto`, `bf16`, and `int4`. The 8-bit option is `int8` on IQ and Metal and `fp8` on Blackwell. Only CUDA IQ supports `--kv-resident`.

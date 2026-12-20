@@ -4,12 +4,10 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
-#include <charconv>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <string>
 #include <vector>
 
 // Fallback so this header also builds standalone; engine.cu / engine_iq.cu define
@@ -44,79 +42,6 @@ struct VisRec {
 // Adapted from upstream qwen4_fast PR #8 (boxabirds) and PR #6 (antondziuin)
 // for this fork: opt-in slots; fork BF16-direct PLE + hybrid adaptive DMA +
 // DFlash2 tree state are preserved at the call sites in engine_iq.cu.
-// ============================================================================
-// Fast zero-copy CSV int64 parser (std::from_chars) + IEEE CRC32 for GEN_D IPC
-// ============================================================================
-static inline std::vector<int64_t> parse_i64_csv_fast(const char* p, size_t len) {
-    std::vector<int64_t> v;
-    if (!p || len == 0) return v;
-    v.reserve(len / 5 + 8);
-    const char* cur = p;
-    const char* end = p + len;
-    while (cur < end) {
-        while (cur < end && (*cur == ',' || *cur == ' ' || *cur == '\t')) ++cur;
-        if (cur >= end) break;
-        const char* tok_end = cur;
-        while (tok_end < end && *tok_end != ',') ++tok_end;
-        int64_t val = 0;
-        auto res = std::from_chars(cur, tok_end, val);
-        if (res.ec == std::errc{}) {
-            v.push_back(val);
-        }
-        cur = (tok_end < end) ? (tok_end + 1) : end;
-    }
-    return v;
-}
-
-static inline std::vector<int64_t> parse_i64_csv_fast(const std::string& s) {
-    return parse_i64_csv_fast(s.data(), s.size());
-}
-
-// Strict zero-copy CSV parser for serve-stdin token lists. Unlike the fast
-// parser above it rejects malformed or out-of-vocabulary items instead of
-// silently dropping them. Empty items are skipped (matching fast parser).
-static inline bool parse_i64_csv_strict(const char* p, size_t len, std::vector<int64_t>& out) {
-    out.clear();
-    if (!p && len) return false;
-    const char* cur = p;
-    const char* end = p + len;
-    while (cur < end) {
-        while (cur < end && (*cur == ',' || *cur == ' ' || *cur == '\t' || *cur == '\r')) ++cur;
-        if (cur >= end) break;
-        const char* tok_end = cur;
-        while (tok_end < end && *tok_end != ',') ++tok_end;
-        const char* item_end = tok_end;
-        while (item_end > cur && (item_end[-1] == ' ' || item_end[-1] == '\t' || item_end[-1] == '\r')) --item_end;
-        int64_t val = 0;
-        auto res = std::from_chars(cur, item_end, val);
-        if (res.ec != std::errc{} || res.ptr != item_end || val < 0 || val >= VOCAB_SIZE) return false;
-        out.push_back(val);
-        cur = (tok_end < end) ? (tok_end + 1) : end;
-    }
-    return true;
-}
-
-// Standard IEEE 802.3 CRC32 over little-endian int64_t token bytes (matches Python zlib.crc32(array('q', ids))).
-static inline uint32_t crc32_i64_prefix(const int64_t* ids, size_t n) {
-    static uint32_t table[256];
-    static bool inited = false;
-    if (!inited) {
-        for (uint32_t i = 0; i < 256; ++i) {
-            uint32_t c = i;
-            for (int k = 0; k < 8; ++k) c = (c & 1u) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
-            table[i] = c;
-        }
-        inited = true;
-    }
-    uint32_t crc = 0xFFFFFFFFu;
-    const uint8_t* bytes = reinterpret_cast<const uint8_t*>(ids);
-    const size_t nbytes = n * sizeof(int64_t);
-    for (size_t i = 0; i < nbytes; ++i) {
-        crc = table[(crc ^ bytes[i]) & 0xFFu] ^ (crc >> 8);
-    }
-    return crc ^ 0xFFFFFFFFu;
-}
-
 // ============================================================================
 // Hybrid Prefix Cache for Qwen4-35B-A3B (30x GDN + PLE + 10x QSA tail + DF2)
 // Shared cleanly by both engine_iq.cu (GdnConvT=float, ~73.0 MiB/slot) and

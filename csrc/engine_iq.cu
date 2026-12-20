@@ -125,7 +125,8 @@ struct WinMmapUVA {
 #endif
 
 #include <type_traits>
-#include "model_format_iq.hpp"
+#include "q4iq_file.hpp"
+#include "generation_request.hpp"
 #include "ple_table_iq.hpp"
 #include "kernels_iq_sm86.cuh"
 #include "cpu_moe_iq.hpp"
@@ -174,72 +175,6 @@ static inline double now_sec() {
     using clk = std::chrono::steady_clock;
     return std::chrono::duration<double>(clk::now().time_since_epoch()).count();
 }
-
-// ============================================================================
-// .q4iq Flat Binary Reader (streaming / partial load so experts split cleanly!)
-// ============================================================================
-struct Q4IQFile {
-    std::string path;
-    FILE* fp = nullptr;
-    Q4IQHeader hdr{};
-    std::unordered_map<std::string, Q4IQTensorEntry> map;
-
-    void open(const std::string& p) {
-        path = p;
-        fp = fopen(p.c_str(), "rb");
-        if (!fp) { fprintf(stderr, "Cannot open %s\n", p.c_str()); std::exit(1); }
-        if (fread(&hdr, sizeof(hdr), 1, fp) != 1 || hdr.magic != Q4IQ_MAGIC || hdr.version != Q4IQ_VERSION) {
-            fprintf(stderr, "Invalid .q4iq header in %s\n", p.c_str()); std::exit(1);
-        }
-        if (fseeko(fp, 0, SEEK_END) || ftello(fp) < 0 ||
-            (uint64_t)ftello(fp) != hdr.total_size || hdr.data_offset > hdr.total_size ||
-            !hdr.n_tensors || sizeof(hdr) + uint64_t(hdr.n_tensors) * sizeof(Q4IQTensorEntry) > hdr.data_offset ||
-            fseeko(fp, sizeof(hdr), SEEK_SET)) {
-            fprintf(stderr, "Invalid .q4iq table size in %s\n", p.c_str()); std::exit(1);
-        }
-        for (uint32_t i = 0; i < hdr.n_tensors; ++i) {
-            Q4IQTensorEntry e;
-            if (fread(&e, sizeof(e), 1, fp) != 1 || !e.name[0] || !memchr(e.name, 0, sizeof(e.name)) ||
-                e.ndim > 4 || e.offset < hdr.data_offset || e.offset > hdr.total_size ||
-                e.nbytes > hdr.total_size - e.offset || !map.emplace(e.name, e).second) {
-                fprintf(stderr, "Invalid .q4iq tensor %u in %s\n", i, p.c_str()); std::exit(1);
-            }
-        }
-    }
-
-    const Q4IQTensorEntry& entry(const std::string& name) const {
-        auto it = map.find(name);
-        if (it == map.end()) {
-            fprintf(stderr, "Missing tensor '%s' in %s\n", name.c_str(), path.c_str());
-            std::exit(1);
-        }
-        return it->second;
-    }
-
-    bool has(const std::string& name) const { return map.find(name) != map.end(); }
-
-    void read_slice(uint64_t file_off, void* dst, size_t nbytes) {
-        if (file_off > hdr.total_size || nbytes > hdr.total_size - file_off ||
-            fseeko(fp, (int64_t)file_off, SEEK_SET)) {
-            fprintf(stderr, "Invalid .q4iq read in %s\n", path.c_str()); std::exit(1);
-        }
-        size_t done = 0;
-        uint8_t* p = reinterpret_cast<uint8_t*>(dst);
-        while (done < nbytes) {
-            size_t chunk = std::min<size_t>(nbytes - done, 64ULL << 20);
-            size_t got = fread(p + done, 1, chunk, fp);
-            if (got == 0) { fprintf(stderr, "Short read in %s\n", path.c_str()); std::exit(1); }
-            done += got;
-        }
-    }
-
-    void read_tensor_host(const std::string& name, void* dst) {
-        const auto& e = entry(name);
-        read_slice(e.offset, dst, e.nbytes);
-    }
-
-    void close() { if (fp) { fclose(fp); fp = nullptr; } }
-};
 
 // Same manifest surface as Q4IQFile, backed by a direct GGUF trunk
 // reader (auto-detected by magic). Entry bytes are pack-identical to
@@ -4684,10 +4619,6 @@ void Qwen4IQEngine::dump_logits(const std::vector<std::vector<int64_t>>& prompts
 // ============================================================================
 // CLI Driver
 // ============================================================================
-static std::vector<int64_t> parse_i64_csv(const std::string& s) {
-    return q4iq::parse_i64_csv_fast(s);
-}
-
 // Build identity, stamped by tools/build_iq.sh:
 //   <fork-owner>-<YYMMDD build date>-<short HEAD>-<branch>
 // Ad-hoc nvcc builds omit the macro and honestly report "unknown".
@@ -4711,7 +4642,7 @@ int main(int argc, char** argv) {
     bool ple_row_check_flag  = false;
     std::optional<size_t> ple_cache_rows_cli;
     std::optional<bool> ple_prefetch_cli;
-    std::string mode         = "both";
+    std::string mode;  // Resolve the default once --dflash is known.
     std::string ids_str      = "151644,872,198,9707,151645,198,151644,77091,198";
     std::string ids_list_str = "";
     bool ids_list_given = false;
@@ -4725,7 +4656,6 @@ int main(int argc, char** argv) {
 #endif
     int prefix_cache_slots = 0;  // PR #8/#6 opt-in (default off)
     std::optional<unsigned int> kv_resident;  // explicit 0 disables the INT8 default
-    bool unknown_kv_mode = false;
     std::optional<int> pf_chunk_cli;
     float cvec_scale = 1.0f, df_conf = -1.0f;
     bool use_tree = true;
@@ -4741,10 +4671,18 @@ int main(int argc, char** argv) {
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
+        const auto flag = a.substr(0, a.find('='));
         auto next = [&]() -> std::string { return (i + 1 < argc) ? argv[++i] : ""; };
+        auto flag_value = [&]() { return a == flag ? next() : a.substr(flag.size() + 1); };
         if      (a == "--model")           model_path   = next();
         else if (a == "--ple-gguf")        ple_path     = next();
-        else if (a == "--ple-io")          ple_io       = next();
+        else if (flag == "--ple-io") {
+            ple_io = flag_value();
+            if (ple_io != "direct" && ple_io != "ram") {
+                fprintf(stderr, "ERROR: --ple-io must be ram|direct (got '%s')\n", ple_io.c_str());
+                return 1;
+            }
+        }
         else if (a == "--debug=true") debug = true;
         else if (a == "--debug=false") debug = false;
         else if (a == "--debug" || a.rfind("--debug=", 0) == 0) {
@@ -4765,7 +4703,10 @@ int main(int argc, char** argv) {
         else if (a == "--ple-prefetch")    ple_prefetch_cli = true;
         else if (a == "--no-ple-prefetch") ple_prefetch_cli = false;
         else if (a == "--ple-row-check")   ple_row_check_flag = true;
-        else if (a == "--dflash")          dflash_path  = next();
+        else if (flag == "--dflash") {
+            dflash_path = flag_value();
+            if (dflash_path.empty()) { fprintf(stderr, "ERROR: --dflash expects a path\n"); return 1; }
+        }
         else if (a == "--df-vocab") { if (!parse_df_vocab(next(), df_vocab)) return 1; }
         else if (a == "--df-conf")         df_conf      = std::stof(next());
         else if (a == "--no-tree")         use_tree     = false;
@@ -4816,7 +4757,9 @@ int main(int argc, char** argv) {
         else if (a == "--frequency-penalty")  { sample_cfg.frequency_penalty = std::stof(next()); if (sample_cfg.frequency_penalty != 0.0f) allow_sampling = true; }
         else if (a == "--repetition-penalty") { sample_cfg.repetition_penalty = std::stof(next()); if (sample_cfg.repetition_penalty != 1.0f) allow_sampling = true; }
         else if (a == "--min-p")              sample_cfg.min_p = std::stof(next());
-        else if (a == "--mode")            mode         = next();
+        else if (flag == "--mode") {
+            if (!q4_cli::parse_mode(flag_value(), q4_cli::Backend::IQ, mode)) return 1;
+        }
         else if (a == "--ids")             { ids_str = next(); ids_given = true; }
         else if (a == "--ids-list")        { ids_list_str = next(); ids_list_given = true; }
         else if (a == "--ids-file" || a == "--prompts-file") ids_file = next();
@@ -4828,13 +4771,8 @@ int main(int argc, char** argv) {
         else if (a == "--max-new")         max_new      = std::stoi(next());
         else if (a == "--vram-reserve-mb") vram_res     = std::stoi(next());
         else if (a == "--force-vram-mb")   force_vram   = std::stoi(next());
-        else if (a == "--kv") {
-            std::string km = next();
-            if      (km == "bf16") kv_mode = 0;
-            else if (km == "int8") kv_mode = 1;
-            else if (km == "int4") kv_mode = 2;
-            else                   kv_mode = -1;
-            unknown_kv_mode = kv_mode == -1 && km != "auto";
+        else if (flag == "--kv") {
+            if (!q4_cli::parse_kv(flag_value(), q4_cli::Backend::IQ, kv_mode)) return 1;
         }
         else if (a == "--kv-stream" || a == "--kv-stream-slots" ||
                  a.rfind("--kv-stream=", 0) == 0 || a.rfind("--kv-stream-slots=", 0) == 0 ||
@@ -4884,7 +4822,7 @@ int main(int argc, char** argv) {
         fprintf(stderr, "ERROR: --kv-resident expects a multiple of 4 between 0 and --max-seq=%d\n", max_seq);
         return 1;
     }
-    if (kv_resident.value_or(0) > 0 && (unknown_kv_mode || (kv_mode != 1 && kv_mode != -1))) {
+    if (kv_resident.value_or(0) > 0 && kv_mode != 1 && kv_mode != -1) {
         fprintf(stderr, "ERROR: --kv-resident requires INT8 KV (pass --kv int8)\n");
         return 1;
     }
@@ -4910,6 +4848,7 @@ int main(int argc, char** argv) {
     }
     std::vector<int64_t> stop_ids;
     if (!parse_token_ids(stop_str, stop_ids)) return 1;
+    if (!q4_cli::resolve_mode(mode, q4_cli::Backend::IQ, dflash_path)) return 1;
     Qwen4IQEngine eng;
     eng.df_vocab_limit = df_vocab;
     eng.use_tree = use_tree && (tree_temp > 0.0f);
@@ -4957,12 +4896,11 @@ int main(int argc, char** argv) {
         eng.generate_nospec(w_ids, 4, stop_ids, wp, wd, false);
         if (eng.has_dflash) eng.generate_spec(w_ids, 8, stop_ids, true, wp, wd, wa, false);
 #if defined(SIGUSR1)
-        // Advertise cancellation + delta_prompt + sample_penalties IPC so tools/serve.py knows all are supported.
         std::signal(SIGUSR1, q4_on_cancel_signal);
-        printf("CAPS cancel_sigusr1 delta_prompt sample_penalties\n");
+        printf("CAPS cancel_sigusr1 delta_prompt sample_penalties%s\n", eng.enable_sampling ? " sample_history" : "");
         fflush(stdout);
 #else
-        printf("CAPS delta_prompt sample_penalties\n");
+        printf("CAPS delta_prompt sample_penalties%s\n", eng.enable_sampling ? " sample_history" : "");
         fflush(stdout);
 #endif
         printf("READY\n");
@@ -4975,127 +4913,22 @@ int main(int argc, char** argv) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
             if (line.empty()) continue;
             if (line == "QUIT") break;
-            // Parse header tokens without copying the potentially 850 KB CSV payload into istringstream.
-            const char* p = line.data();
-            const char* end = p + line.size();
-            auto next_tok = [&]() -> std::pair<const char*, size_t> {
-                while (p < end && (*p == ' ' || *p == '\t')) ++p;
-                const char* s0 = p;
-                while (p < end && *p != ' ' && *p != '\t') ++p;
-                return {s0, (size_t)(p - s0)};
-            };
-            auto parse_i32_tok = [&](int& out_v) -> bool {
-                auto t = next_tok();
-                if (t.second == 0) return false;
-                auto r = std::from_chars(t.first, t.first + t.second, out_v);
-                return r.ec == std::errc{} && r.ptr == t.first + t.second;
-            };
-            auto parse_u64_tok = [&](uint64_t& out_v, int base = 10) -> bool {
-                auto t = next_tok();
-                if (t.second == 0) return false;
-                auto r = std::from_chars(t.first, t.first + t.second, out_v, base);
-                return r.ec == std::errc{} && r.ptr == t.first + t.second;
-            };
-            auto parse_f32_tok = [&](float& out_v) -> bool {
-                auto t = next_tok();
-                if (t.second == 0) return false;
-                std::string tmp(t.first, t.second);
-                char* ep = nullptr;
-                out_v = std::strtof(tmp.c_str(), &ep);
-                return ep == tmp.c_str() + tmp.size();
-            };
-
-            auto cmd_t = next_tok();
-            std::string cmd(cmd_t.first, cmd_t.second);
+            q4_ipc::Fields fields{line};
+            const auto cmd = fields.next();
             // A rejected command consumes its images, including a delta retried with fresh IMG lines.
             std::vector<Qwen4IQEngine::VGroup> images;
             images.swap(eng.pending_groups);
-            std::string req_mode, req_stops_str;
-            int req_max_new = 512;
-            eng.sample_cfg = default_sample;
-            bool is_delta = false;
-            size_t delta_plen = 0;
-            uint32_t delta_crc = 0;
-
-            if (cmd == "GEN_S" || cmd == "GEN_DS" || cmd == "GEN_SP" || cmd == "GEN_DSP") {
-                is_delta = (cmd == "GEN_DS" || cmd == "GEN_DSP");
-                const bool has_pen = (cmd == "GEN_SP" || cmd == "GEN_DSP");
-                auto mode_t = next_tok();
-                float r_temp = 0.0f, r_top_p = 1.0f;
-                float r_pres = 0.0f, r_freq = 0.0f, r_rep = 1.0f, r_minp = 0.0f;
-                int r_top_k = 0;
-                uint64_t r_seed = 42ULL;
-                if (mode_t.second == 0 || !parse_i32_tok(req_max_new) || !parse_f32_tok(r_temp) ||
-                    !parse_f32_tok(r_top_p) || !parse_i32_tok(r_top_k) || !parse_u64_tok(r_seed)) {
-                    printf("ERR bad_request\n");
-                    fflush(stdout);
-                    continue;
-                }
-                if (has_pen) {
-                    if (!parse_f32_tok(r_pres) || !parse_f32_tok(r_freq) ||
-                        !parse_f32_tok(r_rep) || !parse_f32_tok(r_minp)) {
-                        printf("ERR bad_request\n");
-                        fflush(stdout);
-                        continue;
-                    }
-                }
-                req_mode.assign(mode_t.first, mode_t.second);
-                auto stops_t = next_tok();
-                if (stops_t.second == 0) { printf("ERR bad_request\n"); fflush(stdout); continue; }
-                req_stops_str.assign(stops_t.first, stops_t.second);
-                if (is_delta) {
-                    uint64_t plen_u = 0, crc_u = 0;
-                    if (!parse_u64_tok(plen_u, 10) || !parse_u64_tok(crc_u, 16)) {
-                        printf("ERR bad_request\n");
-                        fflush(stdout);
-                        continue;
-                    }
-                    delta_plen = (size_t)plen_u;
-                    delta_crc  = (uint32_t)crc_u;
-                }
-                eng.sample_cfg.temp               = r_temp;
-                eng.sample_cfg.top_p              = r_top_p;
-                eng.sample_cfg.top_k              = r_top_k;
-                eng.sample_cfg.seed               = r_seed;
-                eng.sample_cfg.presence_penalty   = r_pres;
-                eng.sample_cfg.frequency_penalty  = r_freq;
-                eng.sample_cfg.repetition_penalty = r_rep;
-                eng.sample_cfg.min_p              = r_minp;
-            } else if (cmd == "GEN" || cmd == "GEN_D") {
-                is_delta = (cmd == "GEN_D");
-                auto mode_t = next_tok();
-                if (mode_t.second == 0 || !parse_i32_tok(req_max_new)) {
-                    printf("ERR bad_request\n");
-                    fflush(stdout);
-                    continue;
-                }
-                req_mode.assign(mode_t.first, mode_t.second);
-                auto stops_t = next_tok();
-                if (stops_t.second == 0) { printf("ERR bad_request\n"); fflush(stdout); continue; }
-                req_stops_str.assign(stops_t.first, stops_t.second);
-                if (is_delta) {
-                    uint64_t plen_u = 0, crc_u = 0;
-                    if (!parse_u64_tok(plen_u, 10) || !parse_u64_tok(crc_u, 16)) {
-                        printf("ERR bad_request\n");
-                        fflush(stdout);
-                        continue;
-                    }
-                    delta_plen = (size_t)plen_u;
-                    delta_crc  = (uint32_t)crc_u;
-                }
-            } else if (cmd == "IMG" || cmd == "IMG2") {
+            if (cmd == "IMG" || cmd == "IMG2") {
                 const bool two = (cmd == "IMG2");
                 int iw = 0, ih = 0, ipad = 0, inx = 0, iny = 0, ip0 = 0;
-                std::string b64, b64b;
-                if (!parse_i32_tok(iw) || !parse_i32_tok(ih) || !parse_i32_tok(ipad) ||
-                    !parse_i32_tok(inx) || !parse_i32_tok(iny) || !parse_i32_tok(ip0)) { printf("ERR bad_image\n"); fflush(stdout); continue; }
-                auto b64_tok = next_tok();
-                if (b64_tok.second == 0) { printf("ERR bad_image\n"); fflush(stdout); continue; }
-                b64.assign(b64_tok.first, b64_tok.second);
+                if (!fields.integer(iw) || !fields.integer(ih) || !fields.integer(ipad) ||
+                    !fields.integer(inx) || !fields.integer(iny) || !fields.integer(ip0)) { printf("ERR bad_image\n"); fflush(stdout); continue; }
+                const std::string b64(fields.next());
+                if (b64.empty()) { printf("ERR bad_image\n"); fflush(stdout); continue; }
+                std::string b64b;
                 if (two) {
-                    auto b64b_tok = next_tok();
-                    if (b64b_tok.second == 0) { printf("ERR bad_image2\n"); fflush(stdout); continue; }
-                    b64b.assign(b64b_tok.first, b64b_tok.second);
+                    b64b = fields.next();
+                    if (b64b.empty()) { printf("ERR bad_image2\n"); fflush(stdout); continue; }
                 }
                 if (iw % 32 || ih % 32 || iw <= 0 || ih <= 0 || (long long)iw * ih > 1024LL * 1024LL) {
                     printf("ERR bad_image_size %d %d\n", iw, ih); fflush(stdout); continue;
@@ -5116,75 +4949,37 @@ int main(int argc, char** argv) {
                 images.push_back(std::move(g));
                 eng.pending_groups.swap(images);
                 continue;  // silent: GEN line follows and carries the response
-            } else {
-                printf("ERR bad_request\n");
+            }
+            q4_ipc::GenRequest req;
+            if (const char* err = req.parse(cmd, fields, default_sample, last_prompt_ids, eng.has_dflash, eng.enable_sampling)) {
+                printf("ERR %s\n", err);
                 fflush(stdout);
                 continue;
             }
-            auto ids_t = next_tok();
-            if (ids_t.second == 0) {
-                printf("ERR bad_request\n");
+            if (req.prompt.size() + 16 >= (size_t)eng.max_seq) {
+                printf("ERR prompt_too_long %zu %d\n", req.prompt.size(), eng.max_seq);
                 fflush(stdout);
                 continue;
             }
-            std::vector<int64_t> req_prompt, req_stops;
-            if (req_stops_str != "-" && !parse_token_ids(req_stops_str, req_stops)) {
-                printf("ERR invalid_token_id\n");
-                fflush(stdout);
-                continue;
-            }
-            if (is_delta) {
-                if (delta_plen > last_prompt_ids.size() ||
-                    q4iq::crc32_i64_prefix(last_prompt_ids.data(), delta_plen) != delta_crc) {
-                    printf("ERR prefix_mismatch\n");
-                    fflush(stdout);
-                    continue;
-                }
-                std::vector<int64_t> suf;
-                if (!(ids_t.second == 1 && ids_t.first[0] == '-')) {
-                    if (!q4iq::parse_i64_csv_strict(ids_t.first, ids_t.second, suf)) {
-                        printf("ERR invalid_token_id\n");
-                        fflush(stdout);
-                        continue;
-                    }
-                }
-                req_prompt.reserve(delta_plen + suf.size());
-                req_prompt.assign(last_prompt_ids.begin(), last_prompt_ids.begin() + delta_plen);
-                req_prompt.insert(req_prompt.end(), suf.begin(), suf.end());
-            } else if (!q4iq::parse_i64_csv_strict(ids_t.first, ids_t.second, req_prompt)) {
-                printf("ERR invalid_token_id\n");
-                fflush(stdout);
-                continue;
-            }
-            if (req_prompt.empty()) {
-                printf("ERR empty_prompt\n");
-                fflush(stdout);
-                continue;
-            }
-            if (req_prompt.size() + 16 >= (size_t)eng.max_seq) {
-                printf("ERR prompt_too_long %zu %d\n", req_prompt.size(), eng.max_seq);
-                fflush(stdout);
-                continue;
-            }
-            const int avail = eng.max_seq - (int)req_prompt.size() - 16;
-            last_prompt_ids = req_prompt;
+            const int avail = eng.max_seq - (int)req.prompt.size() - 16;
+            last_prompt_ids = req.prompt;
+            eng.sample_cfg = req.sample;
             if (!images.empty()) {
                 eng.vt->pad_id = eng.img_pad_id = images.back().pad_id;
                 eng.pending_groups.swap(images);
             }
-            if (req_max_new < 1) req_max_new = 1;
-            if (req_max_new > avail) req_max_new = avail;
-            if (req_stops_str == "-") req_stops = stop_ids;
+            req.max_new = std::clamp(req.max_new, 1, avail);
+            const auto& req_stops = req.default_stops ? stop_ids : req.stops;
             double pf_s = 1e-9, dec_s = 1e-9, avg_acc = 1.0;
             std::vector<int64_t> out;
 #if defined(SIGUSR1)
             g_q4_cancel_req = 0;  // clear any late SIGUSR1 from the previous request
 #endif
-            if (req_mode == "nospec" || !eng.has_dflash) {
-                out = eng.generate_nospec(req_prompt, req_max_new, req_stops, pf_s, dec_s, true);
+            if (req.mode == "nospec") {
+                out = eng.generate_nospec(req.prompt, req.max_new, req_stops, pf_s, dec_s, true);
             } else {
-                bool use_pl = (req_mode == "hybrid");
-                out = eng.generate_spec(req_prompt, req_max_new, req_stops, use_pl, pf_s, dec_s, avg_acc, true);
+                bool use_pl = (req.mode == "hybrid");
+                out = eng.generate_spec(req.prompt, req.max_new, req_stops, use_pl, pf_s, dec_s, avg_acc, true);
             }
             eng.log_ple_stats();
             if (eng.prefix_cache.enabled) {
@@ -5215,6 +5010,7 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    bool output_failed = false;
     const auto& prompts = cli_prompts;
     for (size_t pi = 0; pi < prompts.size(); ++pi) {
         const auto& pr = prompts[pi];
@@ -5245,14 +5041,9 @@ int main(int argc, char** argv) {
             for (size_t k = 0; k < df_out.size(); ++k) printf("%s%lld", k ? "," : "", (long long)df_out[k]);
             printf("\n");
         }
-        if ((mode == "both" || mode == "hybrid-both") && !ns_out.empty() && !df_out.empty()) {
-            size_t n = std::min(ns_out.size(), df_out.size());
-            size_t match = 0;
-            while (match < n && ns_out[match] == df_out[match]) match++;
-            printf("[PARITY]  %zu/%zu exact match (%s)\n", match, n, (match == n && ns_out.size() == df_out.size()) ? "0-DIFF PASS" : "DIFF");
-        }
+        if (!q4_cli::check_output(mode, ns_out, df_out)) output_failed = true;
         fflush(stdout);
     }
     if (!dump_prof.empty()) eng.dump_expert_profile(dump_prof);
-    return 0;
+    return output_failed ? 1 : 0;
 }

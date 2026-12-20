@@ -1300,6 +1300,7 @@ class EngineWorker:
         self.cancel_supported = False
         self.delta_prompt_supported = False
         self.sample_penalties_supported = False
+        self.sample_history_supported = False
         self._last_prompt_arr: Optional[array.array] = None
         self.start()
 
@@ -1363,6 +1364,7 @@ class EngineWorker:
         self.cancel_supported = False
         self.delta_prompt_supported = False
         self.sample_penalties_supported = False
+        self.sample_history_supported = False
         self._last_prompt_arr = None
         for line in _engine_lines(self.proc):
             if not line:
@@ -1378,6 +1380,7 @@ class EngineWorker:
                 self.cancel_supported = "cancel_sigusr1" in caps and hasattr(signal, "SIGUSR1")
                 self.delta_prompt_supported = "delta_prompt" in caps
                 self.sample_penalties_supported = "sample_penalties" in caps
+                self.sample_history_supported = "sample_history" in caps
                 print(
                     f"[serve] Engine caps: {' '.join(sorted(caps))}"
                     f" (cancel={'on' if self.cancel_supported else 'off'},"
@@ -1437,44 +1440,6 @@ class EngineWorker:
         self.proc = None
         self._last_prompt_arr = None
 
-    def _format_full_req(
-        self,
-        use_mode: str,
-        max_new: int,
-        stops_csv: str,
-        prompt_ids: List[int],
-        temperature: float,
-        top_p: float,
-        top_k: int,
-        eff_seed: int,
-        presence_penalty: float = 0.0,
-        frequency_penalty: float = 0.0,
-        repetition_penalty: float = 1.0,
-        min_p: float = 0.0,
-    ) -> str:
-        prompt_csv = ",".join(str(x) for x in prompt_ids)
-        if self.sampling_enabled:
-            want_pen = (
-                self.sample_penalties_supported
-                and (
-                    presence_penalty != 0.0
-                    or frequency_penalty != 0.0
-                    or repetition_penalty != 1.0
-                    or min_p != 0.0
-                )
-            )
-            if want_pen:
-                return (
-                    f"GEN_SP {use_mode} {max_new} {float(temperature):.6g} {float(top_p):.6g} "
-                    f"{int(top_k)} {eff_seed} {float(presence_penalty):.6g} {float(frequency_penalty):.6g} "
-                    f"{float(repetition_penalty):.6g} {float(min_p):.6g} {stops_csv} {prompt_csv}\n"
-                )
-            return (
-                f"GEN_S {use_mode} {max_new} {float(temperature):.6g} {float(top_p):.6g} "
-                f"{int(top_k)} {eff_seed} {stops_csv} {prompt_csv}\n"
-            )
-        return f"GEN {use_mode} {max_new} {stops_csv} {prompt_csv}\n"
-
     def stream_tokens(
         self,
         prompt_ids: List[int],
@@ -1490,6 +1455,7 @@ class EngineWorker:
         frequency_penalty: float = 0.0,
         repetition_penalty: float = 1.0,
         min_p: float = 0.0,
+        generated_suffix: int = 0,
     ) -> Iterable[Tuple[str, Any]]:
         """
         Yield ('tokens', [id, ...]) as each speculative verify step completes,
@@ -1510,48 +1476,42 @@ class EngineWorker:
                 self.start()
             assert self.proc is not None and self.proc.stdin is not None and self.proc.stdout is not None
 
-            cur_arr: Optional[array.array] = None
-            used_delta = False
-            req_line = ""
-            want_pen = (
-                self.sampling_enabled
-                and self.sample_penalties_supported
-                and (
-                    presence_penalty != 0.0
-                    or frequency_penalty != 0.0
-                    or repetition_penalty != 1.0
-                    or min_p != 0.0
-                )
-            )
-            # Older IQ engines retain pending images on prefix_mismatch. Avoid replaying IMG on retry.
+            if not 0 <= generated_suffix <= len(prompt_ids):
+                raise ValueError("Invalid generated suffix length")
+
+            def format_request(delta: bool = False) -> str:
+                command = "GEN_D" if delta else "GEN"
+                options = ""
+                if generated_suffix and not (self.sampling_enabled and self.sample_penalties_supported
+                                             and self.sample_history_supported):
+                    raise RuntimeError("Continuation with output penalties requires an engine with sample_history support")
+                if self.sampling_enabled:
+                    command += "S" if delta else "_S"
+                    options = f" {temperature:.6g} {top_p:.6g} {int(top_k)} {eff_seed}"
+                    if self.sample_penalties_supported and (presence_penalty or frequency_penalty
+                                                            or repetition_penalty != 1 or min_p):
+                        command += "P"
+                        options += (f" {presence_penalty:.6g} {frequency_penalty:.6g}"
+                                    f" {repetition_penalty:.6g} {min_p:.6g}")
+                        if generated_suffix:
+                            command += "C"
+                            options += f" {generated_suffix}"
+                if delta:
+                    suffix = ",".join(map(str, prompt_ids[lcp:])) or "-"
+                    payload = f"{lcp} {crc:08x} {suffix}"
+                else:
+                    payload = ",".join(map(str, prompt_ids))
+                return f"{command} {use_mode} {max_new}{options} {stops_csv} {payload}\n"
+
+            # Images always use a full request. Rebuild the header after a worker restart.
+            cur_arr = None
+            lcp = crc = 0
             if self.delta_prompt_supported and prompt_ids:
                 cur_arr = _prompt_to_i64_array(prompt_ids)
                 if not img_lines and self._last_prompt_arr is not None and len(self._last_prompt_arr) >= 64:
                     lcp, crc = _lcp_and_crc32(self._last_prompt_arr, cur_arr)
-                    if lcp >= 64:
-                        suffix_csv = ",".join(str(x) for x in prompt_ids[lcp:]) if lcp < len(prompt_ids) else "-"
-                        if self.sampling_enabled:
-                            if want_pen:
-                                req_line = (
-                                    f"GEN_DSP {use_mode} {max_new} {float(temperature):.6g} {float(top_p):.6g} "
-                                    f"{int(top_k)} {eff_seed} {float(presence_penalty):.6g} {float(frequency_penalty):.6g} "
-                                    f"{float(repetition_penalty):.6g} {float(min_p):.6g} "
-                                    f"{stops_csv} {lcp} {crc:08x} {suffix_csv}\n"
-                                )
-                            else:
-                                req_line = (
-                                    f"GEN_DS {use_mode} {max_new} {float(temperature):.6g} {float(top_p):.6g} "
-                                    f"{int(top_k)} {eff_seed} {stops_csv} {lcp} {crc:08x} {suffix_csv}\n"
-                                )
-                        else:
-                            req_line = f"GEN_D {use_mode} {max_new} {stops_csv} {lcp} {crc:08x} {suffix_csv}\n"
-                        used_delta = True
-            if not used_delta:
-                req_line = self._format_full_req(
-                    use_mode, max_new, stops_csv, prompt_ids, temperature, top_p, top_k, eff_seed,
-                    presence_penalty=presence_penalty, frequency_penalty=frequency_penalty,
-                    repetition_penalty=repetition_penalty, min_p=min_p,
-                )
+            used_delta = lcp >= 64
+            req_line = format_request(used_delta)
 
             def _send(line_to_send: str, with_imgs: bool = True) -> None:
                 assert self.proc is not None and self.proc.stdin is not None
@@ -1564,14 +1524,10 @@ class EngineWorker:
                 except BrokenPipeError:
                     self.start()
                     assert self.proc is not None and self.proc.stdin is not None
+                    full_line = format_request()
                     if with_imgs:
                         for il in img_lines:
                             self.proc.stdin.write(il)
-                    full_line = self._format_full_req(
-                        use_mode, max_new, stops_csv, prompt_ids, temperature, top_p, top_k, eff_seed,
-                        presence_penalty=presence_penalty, frequency_penalty=frequency_penalty,
-                        repetition_penalty=repetition_penalty, min_p=min_p,
-                    )
                     self.proc.stdin.write(full_line)
                     self.proc.stdin.flush()
 
@@ -1623,12 +1579,7 @@ class EngineWorker:
                             # Engine rejected the delta prefix (e.g. restarted or diverged);
                             # seamlessly retry once with the full prompt.
                             used_delta = False
-                            full_line = self._format_full_req(
-                                use_mode, max_new, stops_csv, prompt_ids, temperature, top_p, top_k, eff_seed,
-                                presence_penalty=presence_penalty, frequency_penalty=frequency_penalty,
-                                repetition_penalty=repetition_penalty, min_p=min_p,
-                            )
-                            _send(full_line)
+                            _send(format_request())
                             continue
                         finished = True
                         self._last_prompt_arr = None
@@ -2313,6 +2264,9 @@ class ServerContext:
             n_new = 0
             loop_hit = False
             stats: Dict[str, Any] = {}
+            # Preserve prior output counts even when a natural answer spans the budget split.
+            if written and (extra_pen.get("presence_penalty") or extra_pen.get("frequency_penalty")):
+                extra_pen = dict(extra_pen, generated_suffix=len(written))
             gen = self.worker.stream_tokens(
                 prompt_ids + written if written else prompt_ids, max_new, self.stop_ids,
                 mode=mode, temperature=temp, top_p=top_p, top_k=top_k, seed=seed, img_lines=img_lines,

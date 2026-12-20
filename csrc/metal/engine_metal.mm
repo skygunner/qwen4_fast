@@ -23,7 +23,8 @@
 #include <iostream>
 #include <sstream>
 
-#include "../model_format_iq.hpp"
+#include "../q4iq_file.hpp"
+#include "../cli_modes.hpp"
 #include "../cli_prompts.hpp"  // shared direct-CLI prompt parsing (IQ + Metal)
 #include "nvme_store.hpp"
 #include "sam_lookup.hpp"
@@ -59,60 +60,6 @@ static inline const char* gtype_suffix(uint32_t gtype) {
         default:                return nullptr;
     }
 }
-
-// ============================================================================
-// .q4iq Flat Binary Reader (mirrors csrc/engine_iq.cu)
-// ============================================================================
-struct Q4IQFile {
-    std::string path;
-    FILE* fp = nullptr;
-    Q4IQHeader hdr{};
-    std::unordered_map<std::string, Q4IQTensorEntry> map;
-
-    void open(const std::string& p) {
-        path = p;
-        fp = std::fopen(p.c_str(), "rb");
-        if (!fp) { std::fprintf(stderr, "Cannot open %s\n", p.c_str()); std::exit(1); }
-        if (std::fread(&hdr, sizeof(hdr), 1, fp) != 1 || hdr.magic != Q4IQ_MAGIC) {
-            std::fprintf(stderr, "Invalid .q4iq header in %s\n", p.c_str()); std::exit(1);
-        }
-        std::vector<Q4IQTensorEntry> ents(hdr.n_tensors);
-        if (std::fread(ents.data(), sizeof(Q4IQTensorEntry), hdr.n_tensors, fp) != hdr.n_tensors) {
-            std::fprintf(stderr, "Truncated .q4iq table in %s\n", p.c_str()); std::exit(1);
-        }
-        for (const auto& e : ents) map[std::string(e.name)] = e;
-    }
-
-    const Q4IQTensorEntry& entry(const std::string& name) const {
-        auto it = map.find(name);
-        if (it == map.end()) {
-            std::fprintf(stderr, "Missing tensor '%s' in %s\n", name.c_str(), path.c_str());
-            std::exit(1);
-        }
-        return it->second;
-    }
-
-    bool has(const std::string& name) const { return map.find(name) != map.end(); }
-
-    void read_slice(uint64_t file_off, void* dst, size_t nbytes) {
-        fseeko(fp, (off_t)file_off, SEEK_SET);
-        size_t done = 0;
-        uint8_t* p = reinterpret_cast<uint8_t*>(dst);
-        while (done < nbytes) {
-            size_t chunk = std::min<size_t>(nbytes - done, 64ULL << 20);
-            size_t got = std::fread(p + done, 1, chunk, fp);
-            if (got == 0) { std::fprintf(stderr, "Short read in %s\n", path.c_str()); std::exit(1); }
-            done += got;
-        }
-    }
-
-    void read_tensor_host(const std::string& name, void* dst) {
-        const auto& e = entry(name);
-        read_slice(e.offset, dst, e.nbytes);
-    }
-
-    void close() { if (fp) { std::fclose(fp); fp = nullptr; } }
-};
 
 // Metal buffer slice descriptor
 struct MSlice {
@@ -2164,7 +2111,7 @@ int main(int argc, char** argv) {
     std::string cvec_path    = "";
     std::string exp_prof     = "./profiles/expert_profile_q4ep.bin";
     std::string dump_prof    = "";
-    std::string mode         = "both";
+    std::string mode;  // Resolve the default once --dflash is known.
     std::string ids_str      = "151644,872,198,9707,151645,198,151644,77091,198";
     std::string ids_list_str = "";
     bool ids_list_given = false;
@@ -2180,10 +2127,14 @@ int main(int argc, char** argv) {
         std::string a = argv[i];
         const auto flag = a.substr(0, a.find('='));
         auto next = [&]() -> std::string { return (i + 1 < argc) ? argv[++i] : ""; };
+        auto flag_value = [&]() { return a == flag ? next() : a.substr(flag.size() + 1); };
         if      (a == "--model")           model_path   = next();
         else if (a == "--ple-gguf")        ple_path     = next();
-        else if (a == "--dflash")          dflash_path  = next();
-        else if (a == "--df-vocab")        df_vocab     = std::stoi(next());
+        else if (flag == "--dflash") {
+            dflash_path = flag_value();
+            if (dflash_path.empty()) { std::fprintf(stderr, "ERROR: --dflash expects a path\n"); return 1; }
+        }
+        else if (a == "--df-vocab") { if (!parse_df_vocab(next(), df_vocab)) return 1; }
         else if (a == "--cvec")            cvec_path    = next();
         else if (a == "--cvec-scale")      cvec_scale   = std::stof(next());
         else if (a == "--expert-profile")  exp_prof     = next();
@@ -2191,7 +2142,9 @@ int main(int argc, char** argv) {
         else if (a == "--profile-step")    profile_step = true;
         else if (a == "--no-wy")           { /* accepted for CLI parity */ }
         else if (a == "--serve-stdin")     serve_stdin  = true;
-        else if (a == "--mode")            mode         = next();
+        else if (flag == "--mode") {
+            if (!q4_cli::parse_mode(flag_value(), q4_cli::Backend::IQ, mode)) return 1;
+        }
         else if (a == "--ids")             { ids_str = next(); ids_given = true; }
         else if (a == "--ids-list")        { ids_list_str = next(); ids_list_given = true; }
         else if (a == "--ids-file" || a == "--prompts-file") ids_file = next();
@@ -2202,17 +2155,16 @@ int main(int argc, char** argv) {
         else if (a == "--vram-reserve-mb") reserve_mb   = std::stoi(next());
         else if (a == "--force-vram-mb")   force_vram   = std::stoi(next());
         else if (a == "--cold-lru-slots")  cold_lru_slots = std::stoi(next());
-        else if (a == "--kv") {
-            std::string km = next();
-            if      (km == "bf16") kv_mode = 0;
-            else if (km == "int8") kv_mode = 1;
-            else if (km == "int4") kv_mode = 2;
-            else                   kv_mode = -1;
+        else if (flag == "--kv") {
+            if (!q4_cli::parse_kv(flag_value(), q4_cli::Backend::IQ, kv_mode)) return 1;
+        } else if (flag == "--kv-resident" || flag == "--kv-stream" || flag == "--kv-stream-slots") {
+            std::fprintf(stderr, "ERROR: %s is unsupported on Metal\n", flag.c_str());
+            return 1;
         } else if (flag == "--temp" || flag == "--temperature" || flag == "--allow-sampling" ||
                    flag == "--top-p" || flag == "--top-k" || flag == "--seed" || flag == "--min-p" ||
                    flag == "--presence-penalty" || flag == "--frequency-penalty" || flag == "--repetition-penalty") {
             if (flag == "--temp" || flag == "--temperature") {
-                const auto value = (a == flag) ? next() : a.substr(flag.size() + 1);
+                const auto value = flag_value();
                 char* end = nullptr;
                 errno = 0;
                 const double temp = std::strtod(value.c_str(), &end);
@@ -2263,6 +2215,7 @@ int main(int argc, char** argv) {
 
     std::vector<int64_t> stop_ids;
     if (!parse_token_ids(stop_str, stop_ids)) return 1;
+    if (!q4_cli::resolve_mode(mode, q4_cli::Backend::IQ, dflash_path)) return 1;
     Qwen4MetalEngine eng;
     eng.df_vocab_limit = df_vocab;
     eng.cold_lru_slots_opt = cold_lru_slots;
@@ -2291,6 +2244,11 @@ int main(int argc, char** argv) {
                 std::fflush(stdout);
                 continue;
             }
+            if (const char* err = q4_cli::request_mode_error(req_mode, eng.has_dflash)) {
+                std::printf("ERR %s\n", err);
+                std::fflush(stdout);
+                continue;
+            }
             std::vector<int64_t> req_prompt, req_stops;
             if (!parse_token_ids(req_ids_str, req_prompt) ||
                 (req_stops_str != "-" && !parse_token_ids(req_stops_str, req_stops))) {
@@ -2314,7 +2272,7 @@ int main(int argc, char** argv) {
             if (req_stops_str == "-") req_stops = stop_ids;
             double pf_s = 1e-9, dec_s = 1e-9, avg_acc = 1.0;
             std::vector<int64_t> out;
-            if (req_mode == "nospec" || !eng.has_dflash) {
+            if (req_mode == "nospec") {
                 out = eng.generate_nospec(req_prompt, req_max_new, req_stops, pf_s, dec_s, true);
             } else {
                 bool use_pl = (req_mode == "hybrid");
@@ -2331,6 +2289,7 @@ int main(int argc, char** argv) {
 
     const auto& prompts = cli_prompts;
 
+    bool output_failed = false;
     double run_t0 = now_sec();
     for (size_t pi = 0; pi < prompts.size(); ++pi) {
         const auto& pr = prompts[pi];
@@ -2359,17 +2318,11 @@ int main(int argc, char** argv) {
             for (size_t k = 0; k < df_out.size(); ++k) std::printf("%s%lld", k ? "," : "", (long long)df_out[k]);
             std::printf("\n");
         }
-        if ((mode == "both" || mode == "hybrid-both") && !ns_out.empty() && !df_out.empty()) {
-            size_t n = std::min(ns_out.size(), df_out.size());
-            size_t match = 0;
-            while (match < n && ns_out[match] == df_out[match]) match++;
-            std::printf("[PARITY]  %zu/%zu exact match (%s)\n", match, n,
-                        (match == n && ns_out.size() == df_out.size()) ? "0-DIFF PASS" : "DIFF");
-        }
+        if (!q4_cli::check_output(mode, ns_out, df_out)) output_failed = true;
         std::fflush(stdout);
     }
     eng.flush_binary_archive();
     eng.print_nvme_stats(now_sec() - run_t0);
     if (!dump_prof.empty()) eng.dump_expert_profile(dump_prof);
-    return 0;
+    return output_failed ? 1 : 0;
 }

@@ -1,4 +1,4 @@
-// CPU-only regression test for csrc/gguf_trunk.hpp (direct GGUF trunk loading).
+// CPU-only regression test for direct GGUF loading and the shared Q4IQ reader.
 //
 // Mode 1 (no args): builds a tiny synthetic GGUF v3 with a shrunk TrunkSpec,
 //   then checks every packed entry kind (raw pass-through, F16->BF16,
@@ -17,13 +17,14 @@
 #include <cmath>
 #include <string>
 #include <vector>
-#include <unordered_map>
+#include <fstream>
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <random>
 
 #include "../csrc/gguf_trunk.hpp"
+#include "../csrc/q4iq_file.hpp"
 
 using namespace gguf_trunk;
 using namespace q4iq;
@@ -70,13 +71,55 @@ struct TempFixtureDir {
     }
 };
 
-// Portable >2GiB seek for the reference .q4iq read (mirrors gguf_trunk::seek64).
-static int seek64_test(FILE* fp, int64_t off) {
-#ifdef _WIN32
-    return _fseeki64(fp, off, SEEK_SET);
-#else
-    return ::fseeko(fp, (off_t)off, SEEK_SET);
-#endif
+static void q4iq_checks(const std::string& path) {
+    const Q4IQHeader header{Q4IQ_MAGIC, Q4IQ_VERSION, 2, 448, 576};
+    const Q4IQTensorEntry matrix{"matrix", 448, 34, GGML_TYPE_Q8_0, 2, {1, 32}};
+    const Q4IQTensorEntry blobs{"L0.moe.blobs", 512, 64, GGML_TYPE_IQ3_XXS, 2, {2, 32}};
+    Q4IQFile reader;
+    auto load = [&](Q4IQHeader hdr, Q4IQTensorEntry first) {
+        reader.close();
+        std::ofstream f(path, std::ios::binary);
+        f.write(reinterpret_cast<const char*>(&hdr), sizeof(hdr));
+        f.write(reinterpret_cast<const char*>(&first), sizeof(first));
+        f.write(reinterpret_cast<const char*>(&blobs), sizeof(blobs));
+        f.seekp(448);
+        for (int i = 0; i < 128; ++i) f.put((char)i);
+        f.close();
+        CHECK(f.good(), "write Q4IQ fixture");
+        return reader.try_open(path);
+    };
+    CHECK(load(header, matrix), "valid quantized Q4IQ and padded expert bytes");
+    if (reader.has("matrix")) {
+        CHECK(reader.entry("matrix").nbytes == 34 && !reader.has("missing"), "Q4IQ manifest");
+        uint8_t out[34]{};
+        reader.read_tensor_host("matrix", out);
+        CHECK(out[0] == 0 && out[33] == 33, "Q4IQ tensor");
+        reader.read_slice(574, out, 2);
+        CHECK(out[0] == 126 && out[1] == 127, "Q4IQ last slice");
+    }
+    auto hdr = header;
+    hdr.magic = 0; CHECK(!load(hdr, matrix), "Q4IQ magic");
+    hdr = header; ++hdr.version; CHECK(!load(hdr, matrix), "Q4IQ version");
+    hdr = header; hdr.n_tensors = UINT32_MAX; CHECK(!load(hdr, matrix), "Q4IQ oversized table");
+    hdr = header; hdr.n_tensors = 0; CHECK(!load(hdr, matrix), "Q4IQ empty table");
+    hdr = header; ++hdr.total_size; CHECK(!load(hdr, matrix), "Q4IQ truncated file");
+    hdr = header; hdr.data_offset = 399; CHECK(!load(hdr, matrix), "Q4IQ table overlaps data");
+    auto e = matrix;
+    std::memset(e.name, 'x', sizeof(e.name)); CHECK(!load(header, e), "Q4IQ unterminated name");
+    e = matrix; e.name[0] = 0; CHECK(!load(header, e), "Q4IQ empty name");
+    e = blobs; e.offset = 448; CHECK(!load(header, e), "Q4IQ duplicate name");
+    e = matrix; --e.offset; CHECK(!load(header, e), "Q4IQ offset before data");
+    e = matrix; e.offset = UINT64_MAX; CHECK(!load(header, e), "Q4IQ offset overflow");
+    e = matrix; e.nbytes = UINT64_MAX; CHECK(!load(header, e), "Q4IQ size overflow");
+    e = matrix; e.ndim = 5; CHECK(!load(header, e), "Q4IQ rank");
+    e = matrix; e.ggml_type = UINT32_MAX; CHECK(!load(header, e), "Q4IQ unknown type");
+    e = matrix; e.shape[0] = -1; CHECK(!load(header, e), "Q4IQ negative dimension");
+    e = matrix; e.shape[0] = INT64_MAX; CHECK(!load(header, e), "Q4IQ shape overflow");
+    e = matrix; e.shape[1] = 31; CHECK(!load(header, e), "Q4IQ partial quantization block");
+    e = matrix; ++e.nbytes; CHECK(!load(header, e), "Q4IQ shape and byte count disagree");
+    e = matrix; std::strcpy(e.name, "L0.moe.meta"); CHECK(!load(header, e), "Q4IQ fixed buffer size");
+    CHECK(!reader.fp && reader.map.empty(), "Q4IQ failure leaves no partial manifest");
+    CHECK(load(header, matrix), "Q4IQ reopen after failure");
 }
 
 // ---- f16 -> f32: named extremes + exhaustive vs independent double math ----
@@ -306,6 +349,7 @@ static int synthetic_main() {
     f16_checks();
     TempFixtureDir tmp;
     if (!tmp.ok) { std::fprintf(stderr, "FAIL: cannot create temp fixture dir\n"); return 1; }
+    q4iq_checks(tmp.file("synth.q4iq"));
     const std::string path = tmp.file("synth.gguf");
     const auto tensors = tiny_tensors();
     if (!write_gguf(path, 3, tensors, false)) { std::fprintf(stderr, "FAIL: cannot write fixture\n"); return 1; }
@@ -513,21 +557,8 @@ static int real_main(const char* gguf_path, const char* q4iq_path) {
     if (!r.open(gguf_path, err)) { std::fprintf(stderr, "FAIL: open %s: %s\n", gguf_path, err.c_str()); return 1; }
     std::printf("entries: %zu\n", r.entries.size());
 
-    FILE* qf = nullptr;
-    std::unordered_map<std::string, Q4IQTensorEntry> ref;
-    if (q4iq_path) {
-        qf = std::fopen(q4iq_path, "rb");
-        if (!qf) { std::fprintf(stderr, "FAIL: open q4iq %s\n", q4iq_path); return 1; }
-        Q4IQHeader hdr{};
-        if (std::fread(&hdr, sizeof(hdr), 1, qf) != 1 || hdr.magic != Q4IQ_MAGIC) {
-            std::fprintf(stderr, "FAIL: bad q4iq header\n"); return 1;
-        }
-        std::vector<Q4IQTensorEntry> ents(hdr.n_tensors);
-        if (std::fread(ents.data(), sizeof(Q4IQTensorEntry), hdr.n_tensors, qf) != hdr.n_tensors) {
-            std::fprintf(stderr, "FAIL: truncated q4iq table\n"); return 1;
-        }
-        for (auto& e : ents) ref[std::string(e.name)] = e;
-    }
+    Q4IQFile ref;
+    if (q4iq_path && !ref.try_open(q4iq_path)) return 1;
 
     size_t compared = 0;
     std::vector<uint8_t> buf;
@@ -537,25 +568,20 @@ static int real_main(const char* gguf_path, const char* q4iq_path) {
         if (!r.read_entry(e, buf.data(), e2)) {
             std::fprintf(stderr, "FAIL: read %s: %s\n", e.name.c_str(), e2.c_str()); ++g_fail; continue;
         }
-        if (qf) {
-            auto it = ref.find(e.name);
-            if (it == ref.end()) { std::fprintf(stderr, "FAIL: %s missing in reference\n", e.name.c_str()); ++g_fail; continue; }
-            const auto& re = it->second;
+        if (q4iq_path) {
+            if (!ref.has(e.name)) { std::fprintf(stderr, "FAIL: %s missing in reference\n", e.name.c_str()); ++g_fail; continue; }
+            const auto& re = ref.entry(e.name);
             bool ok = re.ggml_type == e.ggml_type && re.ndim == e.ndim && re.nbytes == e.nbytes;
             for (int i = 0; ok && i < (int)e.ndim; ++i) ok = re.shape[i] == e.shape[i];
             if (!ok) { std::fprintf(stderr, "FAIL: %s header mismatch vs reference\n", e.name.c_str()); ++g_fail; continue; }
             std::vector<uint8_t> rbuf((size_t)re.nbytes);
-            if (seek64_test(qf, (int64_t)re.offset) != 0 ||
-                std::fread(rbuf.data(), 1, rbuf.size(), qf) != rbuf.size()) {
-                std::fprintf(stderr, "FAIL: reference read %s\n", e.name.c_str()); ++g_fail; continue;
-            }
+            ref.read_tensor_host(e.name, rbuf.data());
             if (std::memcmp(buf.data(), rbuf.data(), (size_t)e.nbytes) != 0) {
                 std::fprintf(stderr, "FAIL: %s bytes differ from reference\n", e.name.c_str()); ++g_fail; continue;
             }
             ++compared;
         }
     }
-    if (qf) std::fclose(qf);
     std::printf("real mode: %s (%zu entries %s, %d failures)\n",
                 g_fail ? "FAILED" : "OK", r.entries.size(),
                 q4iq_path ? ("byte-compared " + std::to_string(compared)).c_str() : "read",

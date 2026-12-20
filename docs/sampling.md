@@ -13,6 +13,14 @@ Use `top_k` from 0 through 64. The Python server defaults to 20 when the field i
 
 For example, suppose the 64 highest scores lie between 9 and 10 and rank 65 scores 8.9. If the first 64 tokens have all appeared in the output and rank 65 has not, a presence penalty of 1.5 would make rank 65 the full-vocabulary winner. The GPU has already excluded it. A negative penalty that boosts a previously emitted token at rank 65 has the same limitation. Even `top_k=20` can therefore differ from a sampler that adjusts the whole vocabulary first.
 
+## Continuations and seeds
+
+The HTTP server can split one reply into multiple native generations. The original user prompt never contributes to presence or frequency counts. When a later generation begins, the server passes the length of the output suffix already emitted in this reply, including any forced thinking closure and note. The native tracker reconstructs counts from that suffix after expanding a delta prompt. Repetition still uses the entire prompt and output. Each new HTTP request starts with fresh counts.
+
+A worker advertising `sample_history` and `sample_penalties` can receive `GEN_SPC` or `GEN_DSPC`. These extend `GEN_SP` and `GEN_DSP` with an output suffix length between `min_p` and the stop ID list. A continuation requiring output counts fails explicitly if the worker lacks support. Update the CUDA engine and server together.
+
+An explicitly supplied HTTP temperature also applies to a forced answer. With automatic temperatures, thinking uses 1.0 and the forced answer uses 0.7. Signed negative seeds are converted to unsigned 64-bit values modulo 2^64 before IPC. Each native generation initializes its own generator with the specified seed. Two stages therefore need not draw the same random sequence as one uninterrupted generation.
+
 ## Verification
 
 Both engines draw from the target with `sample_from_dist` and follow a draft only when it matches the draw. A single remaining candidate needs no random draw. The separate `spec_verify_sample` helper tests a deterministic draft and samples the remaining tokens on rejection. It treats draft probabilities of at least `1 - 1e-7` as certain. The CUDA engine loops do not call that helper.
