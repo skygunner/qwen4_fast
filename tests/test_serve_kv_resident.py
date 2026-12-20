@@ -1,3 +1,4 @@
+import io
 import subprocess
 import sys
 import tempfile
@@ -27,6 +28,19 @@ class KvResidentTests(unittest.TestCase):
             return serve.build_default_engine_cmd(repo_root=self.repo, models_dir=self.models,
                 prec_flag="--fp6", max_seq=65536, expert_profile=None, **kw)
 
+    @patch.object(serve, "detect_apple_silicon", return_value=("test", 24))
+    def test_backend_kv_modes(self, _apple):
+        for track in ("metal", "iq3_xxs", "ud_iq4_xs", "auto", "nvfp4"):
+            for kv in ("bf16", "int4", "int8", "fp8"):
+                with self.subTest(track=track, kv=kv):
+                    if kv == ("int8" if track == "nvfp4" else "fp8"):
+                        with self.assertRaisesRegex(ValueError, "--kv " + kv):
+                            self.build(track=track, kv_mode=kv)
+                    else:
+                        cmd, desc = self.build(track=track, kv_mode=kv)
+                        self.assertEqual(cmd[cmd.index("--kv") + 1], kv)
+                        self.assertIn("kv=" + kv, desc)
+
     def test_iq_appends_and_default_unchanged(self):
         cmd, desc = self.build(kv_resident=16384)
         self.assertEqual(cmd[cmd.index("--kv-resident") + 1], "16384")
@@ -42,8 +56,10 @@ class KvResidentTests(unittest.TestCase):
                 self.assertEqual(cmd[cmd.index("--kv-resident") + 1], "0")
 
     def test_cli_preserves_omitted_and_zero(self):
+        base = ["serve.py", "--no-log-file", "--api-key", "test", "--models-dir", str(self.models),
+                "--tokenizer", str(self.repo)]
         for args, expected in (([], None), (["--kv-resident", "0"], 0)):
-            with self.subTest(args=args), patch.object(sys, "argv", ["serve.py", "--api-key", "test", "--tokenizer", str(self.repo), *args]), \
+            with self.subTest(args=args), patch.object(sys, "argv", base + args), \
                     patch.object(serve, "build_default_engine_cmd", side_effect=RuntimeError("stop")) as build:
                 with self.assertRaisesRegex(RuntimeError, "stop"):
                     serve.main()
@@ -54,11 +70,9 @@ class KvResidentTests(unittest.TestCase):
             with self.subTest(kw=kw), self.assertRaises(ValueError):
                 self.build(kv_resident=16384, **kw)
 
-    def run_cli(self, *args, tok=False):
+    def run_cli(self, *args):
         with tempfile.TemporaryDirectory() as td:
-            if tok:
-                (Path(td) / "tok").mkdir()
-            return subprocess.run([sys.executable, str(REPO / "tools/serve.py"),
+            return subprocess.run([sys.executable, "-B", str(REPO / "tools/serve.py"),
                 "--models-dir", td, "--tokenizer", str(Path(td) / "tok"), "--api-key", "test", *args],
                 cwd=REPO, capture_output=True, text=True, timeout=60)
 
@@ -76,12 +90,18 @@ class KvResidentTests(unittest.TestCase):
             self.assertIn("inside --engine-cmd", r.stderr)
 
     def test_engine_cmd_kv_stream_known_iq_only(self):
-        r = self.run_cli("--engine-cmd", "./qwen4_fast_iq --kv-stream --serve-stdin", tok=True)
-        self.assertEqual(r.returncode, 2, r.stderr)
-        self.assertIn("--kv-resident N", r.stderr)
-        r = self.run_cli("--engine-cmd", "./other_engine --kv-stream --serve-stdin", tok=True)
-        self.assertNotEqual(r.returncode, 2, r.stderr)
-        self.assertNotIn("stale --kv-stream", r.stderr)  # verbatim: fails later (empty tok dir)
+        args = ["serve.py", "--no-log-file", "--api-key", "test", "--models-dir", str(self.models),
+                "--tokenizer", str(self.repo), "--engine-cmd"]
+        with patch.object(serve.ThreadingHTTPServer, "__init__", side_effect=RuntimeError("reached bind")), \
+                patch.object(sys, "stderr", io.StringIO()) as err:
+            with patch.object(sys, "argv", args + ["./qwen4_fast_iq --kv-stream --serve-stdin"]):
+                with self.assertRaises(SystemExit) as caught:
+                    serve.main()
+                self.assertEqual(caught.exception.code, 2)
+                self.assertIn("--kv-resident N", err.getvalue())
+            with patch.object(sys, "argv", args + ["./other_engine --kv-stream --serve-stdin"]):
+                with self.assertRaisesRegex(RuntimeError, "reached bind"):
+                    serve.main()
 
     def test_help_suppresses_legacy_flags(self):
         r = self.run_cli("--help")

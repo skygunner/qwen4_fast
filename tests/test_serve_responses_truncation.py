@@ -63,6 +63,22 @@ ANSWER_ONLY = ids("1, 2, 3")
 
 
 class ResponsesTruncationTests(unittest.TestCase):
+    def test_effective_context_cap_preserves_stop_reason(self):
+        for stream in (False, True):
+            for requested, eos, stop in ((100, False, "context_limit"), (3, False, "max_tokens"), (100, True, "eos")):
+                with self.subTest(stream=stream, requested=requested, eos=eos):
+                    ctx = make_ctx(ids("ab") + [STOP_ID if eos else ord("c")], 3)
+                    ctx.max_seq = 20  # one prompt token, 16 reserved, three available
+                    handler = Mock()
+                    handler._peer_closed.return_value = False
+                    make_handler(ctx)._handle_openai_responses(
+                        handler, {"input": "test", "stream": stream, "max_output_tokens": requested})
+                    self.assertEqual(ctx.stream_reply.call_args.args[1], 3)
+                    self.assertEqual(ctx.end_request.call_args.args[1]["stop_reason"], stop)
+                    response = (handler._send_sse_event.call_args.args[1]["response"] if stream
+                                else handler._send_json.call_args.args[1])
+                    self.assertEqual(response["status"], "completed" if eos else "incomplete")
+
     def test_truncated_inside_think_is_incomplete_with_reasoning(self):
         ctx, resp = run_sync(THINKING_ONLY, completion_tokens=4, max_output_tokens=4)
         self.assertEqual(resp["status"], "incomplete")

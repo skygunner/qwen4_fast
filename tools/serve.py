@@ -204,6 +204,22 @@ def _decode_image_to_768_rgb(b64str: str):
         raise ValueError(f"image too large: {e}") from e
 
 
+_VISION_TYPES = ("image_url", "video", "video_url", "input_image", "image")
+_MEDIA_TYPES = _VISION_TYPES + ("input_video", "audio", "audio_url", "input_audio", "file", "input_file", "document")
+_MEDIA_ERROR = {"type": "invalid_request_error", "message": "media input is supported only on /v1/chat/completions"}
+
+
+def _has_media(obj: Any) -> bool:
+    """Inspect content blocks, never arbitrary tool arguments or JSON schemas."""
+    if isinstance(obj, list):
+        return any(_has_media(item) for item in obj)
+    if not isinstance(obj, dict):
+        return False
+    if obj.get("type") in _MEDIA_TYPES or _has_media(obj.get("content")):
+        return True
+    return obj.get("type") == "function_call_output" and _has_media(obj.get("output"))
+
+
 def _walk_media_parts(obj, out=None):
     """(kind, payload) pairs in content order: ("img", b64) / ("vid", b64)."""
     if out is None:
@@ -228,8 +244,8 @@ def _walk_media_parts(obj, out=None):
             src = obj.get("source")
             if isinstance(src, dict) and src.get("type") == "base64" and src.get("data"):
                 out.append(("img", src["data"]))
-        for v in obj.values():
-            _walk_media_parts(v, out)
+        if "content" in obj:
+            _walk_media_parts(obj["content"], out)
     elif isinstance(obj, list):
         for v in obj:
             _walk_media_parts(v, out)
@@ -539,6 +555,12 @@ def validate_iq_model(iq_model: Any, track: str) -> Path:
     return p
 
 
+def _validate_kv(kv: Optional[str], backend: str) -> None:
+    allowed = ("bf16", "fp8", "int4") if backend == "nvfp4" else ("bf16", "int8", "int4")
+    if kv is not None and kv not in allowed:
+        raise ValueError(f"--kv {kv} is unsupported on {backend}; use {', '.join(allowed)}")
+
+
 def build_default_engine_cmd(
     repo_root: Path,
     models_dir: Path,
@@ -553,6 +575,7 @@ def build_default_engine_cmd(
     """Auto-detect binary, weights, KV precision, and 12 GB / 16 GB expert profile."""
     iq_model_path: Optional[Path] = validate_iq_model(iq_model, track) if iq_model is not None else None
     if iq_model_path is None and (sys.platform == "darwin" or track == "metal"):
+        _validate_kv(kv_mode, "metal")
         if kv_resident:
             raise ValueError("--kv-resident is only supported on the CUDA IQ backend, not Metal (--track metal / macOS)")
         chip, mem_gb = detect_apple_silicon()
@@ -611,6 +634,7 @@ def build_default_engine_cmd(
         else:
             track = "ud_iq4_xs" if vram_mb >= 22000 else "iq3_xxs"
 
+    _validate_kv(kv_mode, track)
     if track == "nvfp4":
         if kv_resident:
             raise ValueError("--kv-resident is only supported on the CUDA IQ backend, not the Blackwell NVFP4 backend (--track nvfp4)")
@@ -723,7 +747,7 @@ def normalize_messages_for_qwen4(messages: List[Dict[str, Any]]) -> List[Dict[st
                         fn["arguments"] = {}
                     else:
                         try:
-                            parsed = json.loads(s)
+                            parsed = _tool_json(s)
                             fn["arguments"] = parsed if isinstance(parsed, dict) else {"value": parsed}
                         except Exception:
                             fn["arguments"] = {"raw": s}
@@ -736,10 +760,29 @@ def normalize_messages_for_qwen4(messages: List[Dict[str, Any]]) -> List[Dict[st
     return out
 
 
+def _finite_tool_number(text: str) -> float:
+    number = float(text)
+    if not math.isfinite(number):
+        raise ValueError("non-finite tool argument")
+    return number
+
+
+def _tool_object(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate tool argument")
+    return obj
+
+
+def _tool_json(text: str) -> Any:
+    return json.loads(text, object_pairs_hook=_tool_object, parse_constant=_finite_tool_number,
+                      parse_float=_finite_tool_number)
+
+
 def coerce_param_value(raw_val: str, schema: Optional[Dict[str, Any]]) -> Any:
     """Coerce XML parameter string according to the declared tool JSON schema when present."""
     val = raw_val
-    ptype = (schema or {}).get("type")
+    ptype = schema.get("type") if isinstance(schema, dict) else None
     if ptype == "string":
         return val
     stripped = val.strip()
@@ -753,28 +796,25 @@ def coerce_param_value(raw_val: str, schema: Optional[Dict[str, Any]]) -> Any:
             return int(stripped)
         except ValueError:
             pass
-    if ptype == "number":
-        try:
-            parsed = json.loads(stripped)
-            if isinstance(parsed, (int, float)) and not isinstance(parsed, bool):
-                return parsed
-        except Exception:
+    try:
+        parsed = _tool_json(stripped)
+    except json.JSONDecodeError:
+        # XML also permits ordinary text and numbers such as .5 or +1.
+        if ptype == "number":
             try:
-                return float(stripped)
+                number = float(stripped)
             except ValueError:
-                pass
-    if ptype in ("array", "object") or ptype is None:
-        if stripped and stripped[0] in "[{\"0123456789-tfn":
-            try:
-                parsed = json.loads(stripped)
-                if ptype is None and isinstance(parsed, (dict, list, bool, int, float)):
-                    return parsed
-                if ptype == "array" and isinstance(parsed, list):
-                    return parsed
-                if ptype == "object" and isinstance(parsed, dict):
-                    return parsed
-            except Exception:
-                pass
+                return val
+            if not math.isfinite(number):
+                raise ValueError("non-finite tool argument")
+            return number
+        return val
+    if ptype is None and isinstance(parsed, (dict, list, bool, int, float)):
+        return parsed
+    if ptype == "number" and type(parsed) in (int, float):
+        return parsed
+    if (ptype == "array" and isinstance(parsed, list)) or (ptype == "object" and isinstance(parsed, dict)):
+        return parsed
     return val
 
 
@@ -789,7 +829,7 @@ def parse_qwen4_tool_call(body: str, tools: Optional[List[Dict[str, Any]]] = Non
     for t in (tools or []):
         fn = t.get("function") if isinstance(t, dict) and "function" in t else t
         if isinstance(fn, dict) and isinstance(fn.get("name"), str) and fn.get("name"):
-            params = fn.get("parameters") or {}
+            params = fn.get("parameters") or fn.get("input_schema") or {}
             props = params.get("properties") if isinstance(params, dict) else {}
             prop_schemas[fn["name"]] = props if isinstance(props, dict) else {}
 
@@ -807,8 +847,12 @@ def parse_qwen4_tool_call(body: str, tools: Optional[List[Dict[str, Any]]] = Non
             if fn_body[pos:pm.start()].strip():
                 return None
             k = pm.group(1).strip()
-            v = pm.group(2)
-            args[k] = coerce_param_value(v, fn_props.get(k))
+            if k in args:
+                return None
+            try:
+                args[k] = coerce_param_value(pm.group(2), fn_props.get(k))
+            except (ValueError, RecursionError):
+                return None
             pos = pm.end()
         if fn_body[pos:].strip():
             return None
@@ -823,11 +867,11 @@ def parse_qwen4_tool_call(body: str, tools: Optional[List[Dict[str, Any]]] = Non
 
     # Fallback JSON format: {"name": "...", "arguments": {...}}
     try:
-        obj = json.loads(text)
+        obj = _tool_json(text)
         if isinstance(obj, dict) and isinstance(obj.get("name"), str) and obj["name"]:
             args = obj.get("arguments", {})
             if isinstance(args, str):
-                if not isinstance(json.loads(args), dict):
+                if not isinstance(_tool_json(args), dict):
                     return None
             elif isinstance(args, dict):
                 args = json.dumps(args, ensure_ascii=False)
@@ -1027,6 +1071,25 @@ def _anthropic_content_text(content: Any) -> str:
     return str(content)
 
 
+def _function_tools(tools: Optional[List[Dict[str, Any]]]) -> Optional[List[Dict[str, Any]]]:
+    """Use the same function declarations for the template and the output gate."""
+    result = []
+    for tool in tools or []:
+        if isinstance(tool.get("function"), dict):
+            wrapper = dict(tool, type="function")
+            fn = dict(tool["function"])
+        else:
+            wrapper = {"type": "function"}
+            fn = dict(tool)
+            fn.pop("type", None)
+        schema = fn.pop("input_schema", None)
+        if fn.get("parameters") is None:
+            fn["parameters"] = schema if schema is not None else {"type": "object", "properties": {}}
+        wrapper["function"] = fn
+        result.append(wrapper)
+    return result or None
+
+
 def anthropic_to_openai(body: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Optional[List[Dict[str, Any]]], Dict[str, Any]]:
     """Shared Anthropic Messages -> (OpenAI messages, tools, fake OpenAI body).
 
@@ -1069,11 +1132,11 @@ def anthropic_to_openai(body: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Opt
                     },
                 })
             elif btype == "tool_result":
-                tool_results.append({
-                    "role": "tool",
-                    "tool_call_id": blk.get("tool_use_id", ""),
-                    "content": _anthropic_content_text(blk.get("content", "")),
-                })
+                result = {"role": "tool", "tool_call_id": blk.get("tool_use_id", ""),
+                          "content": _anthropic_content_text(blk.get("content", ""))}
+                if "is_error" in blk:
+                    result["is_error"] = blk["is_error"]
+                tool_results.append(result)
             elif btype in ("thinking", "redacted_thinking"):
                 # Keep reasoning visible to the template instead of dropping it.
                 txt = blk.get("thinking") or blk.get("text") or ""
@@ -1092,19 +1155,7 @@ def anthropic_to_openai(body: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Opt
             elif not tool_results:
                 oa_msgs.append({"role": role, "content": ""})
 
-    oa_tools: Optional[List[Dict[str, Any]]] = None
-    if isinstance(body.get("tools"), list) and body["tools"]:
-        oa_tools = []
-        for t in body["tools"]:
-            if isinstance(t, dict) and t.get("name"):
-                oa_tools.append({
-                    "type": "function",
-                    "function": {
-                        "name": t["name"],
-                        "description": t.get("description", ""),
-                        "parameters": t.get("input_schema") or {"type": "object", "properties": {}},
-                    },
-                })
+    oa_tools = _function_tools(body.get("tools"))
 
     fake_oa_body: Dict[str, Any] = {}
     th = body.get("thinking")
@@ -1451,7 +1502,8 @@ class EngineWorker:
         if img_lines is None:
             img_lines = self.pending_img_lines
             self.pending_img_lines = []
-        eff_seed = int(seed) if seed is not None else (int.from_bytes(os.urandom(8), "little") & ((1 << 63) - 1))
+        # All full, delta and retry commands use an unsigned decimal seed on the wire.
+        eff_seed = int(seed) % (1 << 64) if seed is not None else (int.from_bytes(os.urandom(8), "little") & ((1 << 63) - 1))
 
         with self.lock:
             if self.proc is None or self.proc.poll() is not None:
@@ -1633,8 +1685,8 @@ def _req_int(v: Any, f: str, lo: Optional[int] = None, hi: Optional[int] = None)
 # values outside those widths fail extraction (-> ERR bad_request) or overflow.
 _F32_MAX = (2 - 2**-23) * 2**127
 _INT32_MAX = 2**31 - 1
-# uint64_t extraction wraps int64 negatives (-1 -> 2**64-1), so accept the union
-# of signed-64 negatives and unsigned-64 positives; reject beyond either.
+# Accept signed-64 negatives and unsigned-64 positives. EngineWorker converts
+# negatives to uint64 before native from_chars parses the sampling command.
 _SEED_RANGE = (-(2**63), 2**64 - 1)
 
 
@@ -1685,18 +1737,22 @@ def _sampling_values(body: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
-def _block_err(block: Any) -> Optional[str]:
+def _block_err(block: Any, *, nested: bool = False) -> Optional[str]:
     if isinstance(block, str):
         return None
     if not isinstance(block, dict):
         return "content blocks must be strings or objects"
+    if block.get("type") in _MEDIA_TYPES and (nested or block.get("type") not in _VISION_TYPES):
+        return "unsupported media type or location"
+    if block.get("type") == "tool_result" and "is_error" in block and not isinstance(block["is_error"], bool):
+        return "tool_result.is_error must be a boolean"
     text = block.get("text")
     if ("text" in block and text is not None and not isinstance(text, str)) \
             or (block.get("type") in ("text", "input_text", "output_text") and text is None):
         return "text must be a string"
     if isinstance(block.get("content"), list):
         for sub in block["content"]:
-            err = _block_err(sub)
+            err = _block_err(sub, nested=True)
             if err:
                 return err
     return None
@@ -1773,10 +1829,16 @@ def _validate_body(body: Any, kind: str) -> Optional[str]:
             fn = tool.get("function")
             if fn is not None and not isinstance(fn, dict):
                 return "tools entries must be objects"
-            if fn is not None and "name" in fn and not isinstance(fn.get("name"), str):
-                return "tool function name must be a string"
-            if kind in ("anthropic", "count") and "function" not in tool and "name" in tool and not isinstance(tool.get("name"), str):
-                return "tool function name must be a string"
+            if tool.get("type") not in (None, "function") and not (
+                    tool.get("type") == "custom" and "input_schema" in tool):
+                return "only function tools are supported"
+            if fn is None:
+                fn = tool
+            if not isinstance(fn.get("name"), str) or not fn["name"].strip():
+                return "tool function name must be a non-empty string"
+            for key in ("parameters", "input_schema"):
+                if fn.get(key) is not None and not isinstance(fn[key], dict):
+                    return f"tool {key} must be an object"
     if kind == "chat":
         so = body.get("stream_options")
         if so is not None and not isinstance(so, dict):
@@ -1843,6 +1905,12 @@ def _cache_details(stats: Dict[str, Any]) -> Dict[str, Any]:
         if key in stats:
             out[key] = stats[key]
     return out
+
+
+def _untimed_stats(consumed: int) -> Dict[str, Any]:
+    """A stop sequence or cancellation can close the generator before DONE."""
+    return dict(completion_tokens=consumed, timing_complete=False, timed_tokens=0,
+                untimed_tokens=consumed, injected_tokens=0)
 
 
 def _log_rates(stats: Dict[str, Any]) -> str:
@@ -1921,6 +1989,8 @@ class ServerContext:
         self.default_reasoning_effort = default_reasoning_effort
         self.default_max_tokens = default_max_tokens
         self.backend_desc = backend_desc
+        self.models_dir: Optional[str] = None
+        self.precision: Optional[str] = None
         self.max_seq = max_seq
         self.vision_enabled = False
         self.track = track
@@ -1944,9 +2014,9 @@ class ServerContext:
         self.active_requests: int = 0
         self.last_prompt_tokens: int = 0
         self.last_completion_tokens: int = 0
-        self.last_prefill_tps: float = 0.0
-        self.last_decode_tps: float = 0.0
-        self.last_avg_accept: float = 1.0
+        self.last_prefill_tps: Optional[float] = None
+        self.last_decode_tps: Optional[float] = None
+        self.last_avg_accept: Optional[float] = None
         self.last_timing_complete: Optional[bool] = None
         self.last_finish_reason: str = ""
         self.last_stop_reason = ""
@@ -1995,13 +2065,13 @@ class ServerContext:
             self.active_requests = max(0, self.active_requests - 1)
             if stats is not None or finish_reason:
                 self.last_prompt_tokens = int(prompt_tokens)
-                self.last_stop_reason = (stats or {}).get("stop_reason", "")
+                self.last_stop_reason = "client_disconnect" if finish_reason == "cancelled" else (stats or {}).get("stop_reason", "")
                 self.last_response_id = (stats or {}).get("response_id", "")
                 if stats is not None:
                     self.last_completion_tokens = int(stats.get("completion_tokens", 0))
-                    self.last_prefill_tps = float(stats.get("prefill_tps", 0.0))
-                    self.last_decode_tps = float(stats.get("decode_tps", 0.0))
-                    self.last_avg_accept = float(stats.get("avg_accept", 1.0))
+                    self.last_prefill_tps = stats.get("prefill_tps")
+                    self.last_decode_tps = stats.get("decode_tps")
+                    self.last_avg_accept = stats.get("avg_accept")
                     self.last_timing_complete = stats.get("timing_complete")
                 if finish_reason:
                     self.last_finish_reason = finish_reason
@@ -2025,14 +2095,15 @@ class ServerContext:
                 "active_requests": self.active_requests,
                 "last_prompt_tokens": self.last_prompt_tokens,
                 "last_completion_tokens": self.last_completion_tokens,
-                "last_prefill_tps": round(self.last_prefill_tps, 2),
-                "last_decode_tps": round(self.last_decode_tps, 2),
-                "last_avg_accept": round(self.last_avg_accept, 2),
                 "last_timing_complete": self.last_timing_complete,
                 "last_finish_reason": self.last_finish_reason,
                 "last_stop_reason": self.last_stop_reason,
                 "last_response_id": self.last_response_id,
             }
+            for key in ("last_prefill_tps", "last_decode_tps", "last_avg_accept"):
+                value = getattr(self, key)
+                if value is not None:
+                    snap[key] = round(value, 2)
         return {
             "status": "ok",
             "service": "qwen4_fast",
@@ -2159,6 +2230,7 @@ class ServerContext:
         repetition_penalty: float = 1.0,
         min_p: float = 0.0,
         starts_in_think: bool = False,
+        answer_temperature: Optional[float] = None,
     ) -> Iterable[Tuple[str, Any]]:
         """`worker.stream_tokens` for one reply; with a thinking budget or loop guard, up to two generations."""
         pen_kw: Dict[str, Any] = {}
@@ -2185,7 +2257,7 @@ class ServerContext:
         return self._stream_reply_budgeted(
             prompt_ids, max_tokens, think_budget, mode, temperature, top_p, top_k, seed,
             img_lines=img_lines, pen_kw=pen_kw,
-            loop_guard=use_loop_guard, answer_reserve=use_answer_reserve,
+            loop_guard=use_loop_guard, answer_reserve=use_answer_reserve, answer_temperature=answer_temperature,
         )
 
     def _stream_reply_budgeted(
@@ -2202,6 +2274,7 @@ class ServerContext:
         pen_kw: Optional[Dict[str, Any]] = None,
         loop_guard: bool = False,
         answer_reserve: bool = False,
+        answer_temperature: Optional[float] = None,
     ) -> Iterable[Tuple[str, Any]]:
         """
         Generate at most `budget` tokens first (or watch for repeating loops inside `<think>` when
@@ -2213,10 +2286,7 @@ class ServerContext:
             budget, answer_temp = think_budget
         else:
             budget = 0
-            answer_temp = (
-                0.7 if (not self._temp_explicit and getattr(self.worker, "sampling_enabled", False) and temperature == 1.0)
-                else temperature
-            )
+            answer_temp = temperature if answer_temperature is None else answer_temperature
         # Room for the whole reply. Thinking never takes all of it when budgeted: the answer keeps
         # THINK_BUDGET_MIN_ANSWER_TOKENS, or half the room when the room is smaller than twice that.
         room = min(max_tokens, max(1, self.max_seq - len(prompt_ids) - CONTEXT_MARGIN_TOKENS))
@@ -2769,6 +2839,8 @@ def make_handler(ctx: ServerContext):
                 kw["min_p"] = min_p
             if starts_in_think and (ctx.thinking_loop_guard or ctx.thinking_answer_reserve):
                 kw["starts_in_think"] = True
+                if body.get("temperature") is None:
+                    kw["answer_temperature"] = ctx.extract_sampling({}, starts_in_think=False)[0]
         return kw
 
     class OpenAIHandler(BaseHTTPRequestHandler):
@@ -3018,6 +3090,10 @@ def make_handler(ctx: ServerContext):
                             "max_seq": ctx.max_seq,
                             "track": ctx.track,
                             "backend": ctx.backend_desc,
+                            "models_dir": getattr(ctx, "models_dir", None),
+                            "precision": getattr(ctx, "precision", None),
+                            "host": getattr(ctx, "bind_host", None),
+                            "api_key_valid": self._has_valid_key(),
                             "mode": getattr(ctx.worker, "default_mode", "hybrid"),
                             "sampling_enabled": bool(getattr(ctx.worker, "sampling_enabled", False)),
                             "vision": bool(getattr(ctx, "vision_enabled", False)),
@@ -3138,7 +3214,7 @@ def make_handler(ctx: ServerContext):
 
             messages = body["messages"]  # shape already validated in do_POST
             model_name = body.get("model") or ctx.model_id
-            tools = body.get("tools")
+            tools = _function_tools(body.get("tools"))
             stream = bool(body.get("stream", False))
             include_usage = bool((body.get("stream_options") or {}).get("include_usage", False))
             max_tokens = _max_tokens(body, "chat", ctx.default_max_tokens)
@@ -3154,7 +3230,6 @@ def make_handler(ctx: ServerContext):
             # Re-sending a video in every request re-uploads/re-decodes/re-encodes
             # it (tens of seconds per turn) and buries the new image under thousands
             # of stale vision pads (the model then confabulates "no image").
-            _MEDIA_TYPES = ("image_url", "video", "video_url", "input_image", "image")
             last_user = -1
             if isinstance(messages, list) and messages:
                 for i, m in enumerate(messages):
@@ -3366,6 +3441,9 @@ def make_handler(ctx: ServerContext):
 
         def _handle_anthropic_count_tokens(self, body: Dict[str, Any]) -> None:
             """Native Anthropic POST /v1/messages/count_tokens for Claude Code."""
+            if _has_media(body.get("messages")) or _has_media(body.get("system")):
+                self._send_json(400, {"type": "error", "error": _MEDIA_ERROR})
+                return
             oa_msgs, oa_tools, fake_oa_body = anthropic_to_openai(body)
             if not oa_msgs:
                 self._send_json(200, {"input_tokens": 0})
@@ -3378,10 +3456,10 @@ def make_handler(ctx: ServerContext):
                 self._send_json(200, {"input_tokens": max(1, approx)})
 
         def _handle_anthropic_messages(self, body: Dict[str, Any]) -> None:
-            if _walk_media_parts(body):
-                self._send_json(400, {"error": {"message": "vision input is currently wired for /v1/chat/completions only", "type": "invalid_request_error"}})
-                return
             """Native Anthropic /v1/messages endpoint for official Claude Code (`claude`)."""
+            if _has_media(body.get("messages")) or _has_media(body.get("system")):
+                self._send_json(400, {"type": "error", "error": _MEDIA_ERROR})
+                return
             stop_seqs = body.get("stop_sequences", [])
             if not isinstance(stop_seqs, list) or any(not isinstance(s, str) or not s for s in stop_seqs):
                 self._send_json(400, {"type": "error", "error": {"type": "invalid_request_error", "message": "stop_sequences must be a list of non-empty strings"}})
@@ -3430,9 +3508,8 @@ def make_handler(ctx: ServerContext):
                 cur_tool: List[int] = []
                 hit_eos = False
                 consumed = 0
-                stats: Dict[str, Any] = {"completion_tokens": 0, "prefill_tps": 0.0, "decode_tps": 0.0, "avg_accept": 1.0}
-                stop_reason = ""
-                ended = False
+                stats: Dict[str, Any] = {}
+                stop_reason = "error"
                 just_left_think = False
                 think_dec = IncrementalDecoder(ctx.tokenizer)
                 content_dec = IncrementalDecoder(ctx.tokenizer)
@@ -3478,6 +3555,10 @@ def make_handler(ctx: ServerContext):
                             if ev_type == "done":
                                 stats = payload
                                 break
+                            if self._peer_closed():
+                                self.close_connection = True
+                                stop_reason = "cancelled"
+                                return
                             for tid in payload:
                                 consumed += 1
                                 if tid in ctx.stop_ids:
@@ -3543,11 +3624,9 @@ def make_handler(ctx: ServerContext):
                     text_chars = sum(len(b["text"]) for b in blocks if b["type"] == "text")
                     if not blocks:
                         blocks.append({"type": "text", "text": ""})
-                    if stop_filter_sync.matched is not None:
-                        out_toks = consumed
-                        stats = {**stats, "completion_tokens": consumed}
-                    else:
-                        out_toks = stats.get("completion_tokens", 0)
+                    if not stats:
+                        stats = _untimed_stats(consumed)
+                    out_toks = stats.get("completion_tokens", consumed)
                     if stop_filter_sync.matched is not None:
                         stop_reason = "stop_sequence"
                     elif n_tool_calls:
@@ -3556,11 +3635,8 @@ def make_handler(ctx: ServerContext):
                         stop_reason = "end_turn"
                     else:
                         stop_reason = "max_tokens"
-                    ctx.end_request(in_toks, stats, stop_reason)
-                    ended = True
                 finally:
-                    if not ended:
-                        ctx.end_request()
+                    ctx.end_request(in_toks, stats or _untimed_stats(consumed), stop_reason)
                 self._send_json(200, {
                     "id": msg_id, "type": "message", "role": "assistant", "model": model_name,
                     "content": blocks, "stop_reason": stop_reason, "stop_sequence": stop_filter_sync.matched,
@@ -3602,8 +3678,8 @@ def make_handler(ctx: ServerContext):
             has_tools = False
             hit_eos = False
             consumed_toks = 0
-            stats = {"completion_tokens": 0, "prefill_tps": 0.0, "decode_tps": 0.0, "avg_accept": 1.0}
-            stop_reason = ""
+            stats = {}
+            stop_reason = "error"
 
             def close_block():
                 nonlocal cur_blk_type, alive
@@ -3673,8 +3749,8 @@ def make_handler(ctx: ServerContext):
                     if ev_type == "done":
                         stats = payload; break
                     if not alive or self._peer_closed():
-                        # Client is gone: stop decoding instead of burning the rest of max_tokens.
-                        break
+                        stop_reason = "cancelled"
+                        return
                     if stop_filter.matched is not None:
                         break
                     for tid in payload:
@@ -3734,9 +3810,10 @@ def make_handler(ctx: ServerContext):
                         emit_text(raw)
                     emit_text(content_dec.flush(), final=True)
                 close_block()
-                out_toks = consumed_toks if stop_filter.matched is not None else stats.get("completion_tokens", 0)
+                if not stats:
+                    stats = _untimed_stats(consumed_toks)
+                out_toks = stats.get("completion_tokens", consumed_toks)
                 if stop_filter.matched is not None:
-                    stats = {**stats, "completion_tokens": out_toks}
                     stop_reason = "stop_sequence"
                 elif has_tools:
                     stop_reason = "tool_use"
@@ -3758,13 +3835,15 @@ def make_handler(ctx: ServerContext):
                 if alive:
                     self._send_sse_event("error", {"type": "error", "error": {"type": "api_error", "message": str(e)}})
             finally:
-                _close_generator(gen)
-                ctx.end_request(in_toks, stats, stop_reason)
+                try:
+                    _close_generator(gen)
+                finally:
+                    ctx.end_request(in_toks, stats or _untimed_stats(consumed_toks), stop_reason)
 
         def _handle_openai_responses(self, body: Dict[str, Any]) -> None:
             """Native OpenAI /v1/responses endpoint for official Codex CLI (`codex`)."""
-            if _walk_media_parts(body):
-                self._send_json(400, {"error": {"message": "vision input is currently wired for /v1/chat/completions only", "type": "invalid_request_error"}})
+            if _has_media(body.get("input")):
+                self._send_json(400, {"error": _MEDIA_ERROR})
                 return
             oa_msgs: List[Dict[str, Any]] = []
 
@@ -3827,25 +3906,11 @@ def make_handler(ctx: ServerContext):
                 self._send_json(400, {"error": {"message": "`input` is empty", "type": "invalid_request_error"}})
                 return
 
-            oa_tools: Optional[List[Dict[str, Any]]] = None
-            if isinstance(body.get("tools"), list) and body["tools"]:
-                oa_tools = []
-                for t in body["tools"]:
-                    if isinstance(t, dict) and t.get("type") == "function":
-                        fn = t.get("function") if isinstance(t.get("function"), dict) else t
-                        if fn.get("name"):
-                            oa_tools.append({
-                                "type": "function",
-                                "function": {
-                                    "name": fn["name"],
-                                    "description": fn.get("description", ""),
-                                    "parameters": fn.get("parameters") or {"type": "object", "properties": {}},
-                                },
-                            })
+            oa_tools = _function_tools(body.get("tools"))
 
             model_name = body.get("model") or ctx.model_id
             stream = bool(body.get("stream", False))
-            max_tokens = min(_max_tokens(body, "responses", ctx.default_max_tokens), max(1, ctx.max_seq))
+            requested_tokens = _max_tokens(body, "responses", ctx.default_max_tokens)
             try:
                 prompt_ids, starts_in_think = ctx.encode_chat(oa_msgs, oa_tools, body)
             except Exception as e:
@@ -3855,7 +3920,8 @@ def make_handler(ctx: ServerContext):
             resp_id = f"resp_{uuid.uuid4().hex[:24]}"
             in_toks = len(prompt_ids)
             created = int(time.time())
-            if in_toks >= ctx.max_seq - 16:
+            available_tokens = ctx.max_seq - in_toks - CONTEXT_MARGIN_TOKENS
+            if available_tokens <= 0:
                 self._send_json(400, {
                     "error": {
                         "message": f"This model's maximum context length is {ctx.max_seq} tokens. However, your input resulted in {in_toks} tokens.",
@@ -3871,7 +3937,9 @@ def make_handler(ctx: ServerContext):
             req_mode = ctx.extract_mode(body)
             extra_kw = _extra_reply_kw(body, starts_in_think)
 
+            max_tokens = min(requested_tokens, available_tokens)
             stop_id = None
+            consumed = 0
             gate = ToolCallGate(oa_tools)
             stats: Dict[str, Any] = {}
             in_think = starts_in_think
@@ -3886,9 +3954,7 @@ def make_handler(ctx: ServerContext):
                 if stop_id is not None:
                     return "eos"
                 if out >= max_tokens:
-                    return "max_tokens"
-                if out >= ctx.max_seq - in_toks - CONTEXT_MARGIN_TOKENS:
-                    return "context_limit"
+                    return "context_limit" if available_tokens < requested_tokens else "max_tokens"
                 return "unknown"
 
             def parse_tool(ids: List[int], closed: bool = True) -> Tuple[Optional[Dict[str, Any]], str]:
@@ -3896,18 +3962,19 @@ def make_handler(ctx: ServerContext):
                 return gate.parse(ctx.tokenizer.decode(ids, skip_special_tokens=False), closed)
 
             def finish_response(tool_count: int, text_chars: int) -> None:
-                out = stats.get("completion_tokens", 0)
+                reported = stats or _untimed_stats(consumed)
+                out = reported.get("completion_tokens", consumed)
                 if finish_reason == "cancelled":
                     stop = "client_disconnect"
                 elif finish_reason == "error":
                     stop = "error"
                 else:
                     stop = stop_kind()
-                ctx.end_request(in_toks, dict(stats, stop_reason=stop, response_id=resp_id), finish_reason)
+                ctx.end_request(in_toks, dict(reported, stop_reason=stop, response_id=resp_id), finish_reason)
                 gate.warn(resp_id, text_chars)
                 sys.stderr.write(
                     f"[gen] responses-{'stream' if stream else 'sync'} prompt={in_toks} comp={out} "
-                    f"{_log_rates(stats)} finish={finish_reason} "
+                    f"{_log_rates(reported)} finish={finish_reason} "
                     f"stop={stop} stop_id={stop_id} engine_done={int('completion_tokens' in stats and not stats.get('loop_interrupted'))} "
                     f"unclosed_tool={int(in_tool)}{gate.suffix(text_chars, tool_count)} "
                     f"id={resp_id} time={time.strftime('%Y-%m-%dT%H:%M:%S%z')}\n"
@@ -4021,12 +4088,14 @@ def make_handler(ctx: ServerContext):
                     if ev_type == "done":
                         stats = payload
                         break
-                    if not alive or (stream and self._peer_closed()):
+                    if not alive or self._peer_closed():
+                        self.close_connection = True
                         finish_reason = "cancelled"
                         return
                     for tid in payload:
                         if not alive:
                             break
+                        consumed += 1
                         if tid in ctx.stop_ids:
                             stop_id = tid
                             continue
@@ -4162,8 +4231,8 @@ def make_handler(ctx: ServerContext):
             has_stops = bool(stop_filter.stops)
             consumed = 0
             gen = None
-            stats: Dict[str, Any] = {"completion_tokens": 0, "prefill_tps": 0.0, "decode_tps": 0.0, "avg_accept": 1.0}
-            finish_reason = ""
+            stats: Dict[str, Any] = {}
+            finish_reason = "error"
             gate = ToolCallGate(tools)
             text_chars = 0
 
@@ -4206,8 +4275,8 @@ def make_handler(ctx: ServerContext):
                         stats = payload
                         break
                     if not client_alive or self._peer_closed():
-                        # Client is gone: stop decoding instead of burning the rest of max_tokens.
-                        break
+                        finish_reason = "cancelled"
+                        return
                     batch_think: List[int] = []
                     batch_content: List[int] = []
 
@@ -4313,11 +4382,9 @@ def make_handler(ctx: ServerContext):
                         emit_content(raw)
                     emit_content(content_dec.flush(), final=True)
 
-                if stop_filter.matched is not None:
-                    comp_tokens = consumed
-                    stats = {**stats, "completion_tokens": comp_tokens}
-                else:
-                    comp_tokens = stats.get("completion_tokens", 0)
+                if not stats:
+                    stats = _untimed_stats(consumed)
+                comp_tokens = stats.get("completion_tokens", consumed)
                 if tool_calls_out:
                     finish_reason = "tool_calls"
                 elif (hit_eos_token or stop_filter.matched is not None
@@ -4365,7 +4432,7 @@ def make_handler(ctx: ServerContext):
                 try:
                     _close_generator(gen)
                 finally:
-                    ctx.end_request(prompt_tok_count, stats, finish_reason)
+                    ctx.end_request(prompt_tok_count, stats or _untimed_stats(consumed), finish_reason)
 
         def _handle_non_stream(
             self,
@@ -4391,7 +4458,7 @@ def make_handler(ctx: ServerContext):
             tool_calls: List[Dict[str, Any]] = []
             cur_tool: List[int] = []
             hit_eos_token = False
-            stats: Dict[str, Any] = {"completion_tokens": 0, "prefill_tps": 0.0, "decode_tps": 0.0, "avg_accept": 1.0}
+            stats: Dict[str, Any] = {}
             stop_filter = StopSequenceFilter(stop_strings)
             has_stops = bool(stop_filter.stops)
             content_parts: List[str] = []
@@ -4428,7 +4495,7 @@ def make_handler(ctx: ServerContext):
                     emit_content(raw)
                 cur_tool.clear()
 
-            ended = False
+            finish_reason = "error"
             ctx.begin_request()
             try:
                 try:
@@ -4443,8 +4510,9 @@ def make_handler(ctx: ServerContext):
                             stats = payload
                             break
                         if self._peer_closed():
-                            # Client is gone: stop decoding instead of burning the rest of max_tokens.
-                            break
+                            self.close_connection = True
+                            finish_reason = "cancelled"
+                            return
                         for tid in payload:
                             consumed += 1
                             if tid in ctx.stop_ids:
@@ -4507,11 +4575,9 @@ def make_handler(ctx: ServerContext):
                 if reasoning_text:
                     content_text = content_text.lstrip("\n")
 
-                if hit_stop_string:
-                    comp_tokens = consumed
-                    stats = {**stats, "completion_tokens": comp_tokens}
-                else:
-                    comp_tokens = stats.get("completion_tokens", 0)
+                if not stats:
+                    stats = _untimed_stats(consumed)
+                comp_tokens = stats.get("completion_tokens", consumed)
                 if tool_calls:
                     finish_reason = "tool_calls"
                 elif (hit_eos_token or hit_stop_string
@@ -4519,12 +4585,8 @@ def make_handler(ctx: ServerContext):
                     finish_reason = "stop"
                 else:
                     finish_reason = "length"
-
-                ctx.end_request(prompt_tok_count, stats, finish_reason)
-                ended = True
             finally:
-                if not ended:
-                    ctx.end_request()
+                ctx.end_request(prompt_tok_count, stats or _untimed_stats(consumed), finish_reason)
 
             msg: Dict[str, Any] = {
                 "role": "assistant",
@@ -4643,17 +4705,6 @@ def _main(cleanup: ExitStack) -> None:
             )
     cleanup.enter_context(redirect_stdout(out))
     cleanup.enter_context(redirect_stderr(err))
-
-    # Reject unsupported --iq-model combinations before any host/tokenizer/engine work.
-    if args.iq_model is not None:
-        if args.engine_cmd:
-            ap.error("--iq-model cannot be combined with --engine-cmd (pick one backend)")
-        if (args.fp4 or args.fp6):
-            ap.error("--iq-model is a CUDA IQ override; --fp4/--fp6 only apply to the Blackwell NVFP4 backend")
-        try:
-            args.iq_model = validate_iq_model(args.iq_model, args.track)
-        except (ValueError, FileNotFoundError) as e:
-            ap.error(str(e))
 
     # Reject unsupported --iq-model combinations before any host/tokenizer/engine work.
     if args.iq_model is not None:
@@ -4849,6 +4900,11 @@ def _main(cleanup: ExitStack) -> None:
         thinking_loop_guard=(not args.no_thinking_loop_guard),
         thinking_answer_reserve=args.thinking_answer_reserve,
     )
+    ctx.bind_host = bind_host
+    if not args.engine_cmd:
+        ctx.models_dir = str(models_dir)
+        if eff_track == "nvfp4":
+            ctx.precision = prec_flag.removeprefix("--")
     httpd.RequestHandlerClass = make_handler(ctx)
     # vision capability: the engine was launched with an mmproj (image encoder)
     ctx.vision_enabled = "--mmproj" in cmd

@@ -37,6 +37,7 @@ def make_ctx(token_ids):
 def run_sync(token_ids):
     ctx = make_ctx(token_ids)
     handler = Mock()
+    handler._peer_closed.return_value = False
     sent = []
     handler._send_json = lambda code, obj: sent.append((code, obj))
     make_handler(ctx)._handle_openai_responses(
@@ -175,6 +176,7 @@ class ResponsesHistoryTests(unittest.TestCase):
     def test_reasoning_calls_and_outputs_are_converted_in_order(self):
         ctx = make_ctx(ids("ok"))
         handler = Mock()
+        handler._peer_closed.return_value = False
         body = {
             "instructions": "instructions", "max_output_tokens": 128,
             "input": [

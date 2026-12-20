@@ -377,6 +377,33 @@ class ToolCallGateTests(unittest.TestCase):
         self.assertEqual(gate.parse("<function=demo></function>", closed=False),
                          (None, TC_START + "<function=demo></function>"))
 
+    def test_ambiguous_or_nonfinite_arguments_are_text_on_every_path(self):
+        tool = {"name": "demo", "input_schema": {"type": "object", "properties": {"x": {"type": "number"}}}}
+        bodies = ["<function=demo><parameter=x>1</parameter><parameter=x>2</parameter></function>",
+                  '{"name":"other","name":"demo","arguments":{}}']
+        for value in ('NaN', 'Infinity', '-Infinity', '1e400', '[{"n":1e400}]', '{"n":{"k":1,"k":2}}'):
+            bodies.append(f"<function=demo><parameter=x>{value}</parameter></function>")
+            args = '{"x":' + value + '}'
+            bodies.extend(['{"name":"demo","arguments":' + args + '}',
+                           json.dumps({"name": "demo", "arguments": args})])
+        for body in bodies:
+            for stream in (False, True):
+                with self.subTest(body=body, stream=stream):
+                    tokens = ids("before") + [501, *ids(body), 502] + ids("after")
+                    expected = "before" + TC_START + body + TC_END + "after"
+                    for run, kinds in ((run_chat, []), (run_responses, ["message"]), (run_anthropic, ["text"])):
+                        result = run(tokens, [tool], stream)
+                        self.assertEqual(result[:2], (expected, kinds))
+                        self.assertIn("tool_parse_failed=1", result[-1])
+
+    def test_strings_and_finite_numbers_still_round_trip(self):
+        props = {"x": {"type": "string"}, "y": {"type": "number"}}
+        gate = ToolCallGate([{"name": "demo", "input_schema": {"properties": props}}])
+        body = '<function=demo><parameter=x>NaN</parameter><parameter=y>.5</parameter></function>'
+        parsed, raw = gate.parse(body)
+        self.assertEqual(raw, "")
+        self.assertEqual(json.loads(parsed["function"]["arguments"]), {"x": "NaN", "y": 0.5})
+
     def test_warn_line_format(self):
         gate = ToolCallGate(None)
         gate.note("tc_text_no_tools", "abc")

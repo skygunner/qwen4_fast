@@ -1,11 +1,13 @@
 """CPU-only coverage of budgeted generation at the HTTP and worker boundaries."""
 import io
+import json
 import tempfile
 import unittest
 from contextlib import redirect_stderr
 from unittest.mock import Mock, patch
 
 from tools import serve
+from tests.test_serve_bodyless import wire
 from tests.test_serve_validation import base_body, make_server_ctx, post
 
 
@@ -95,6 +97,21 @@ class PhaseAccounting(unittest.TestCase):
         self.assertEqual(reply['timings']['injected_tokens'], 1)
         self.assertTrue(reply['timings']['timing_complete'])
 
+    def test_automatic_close_preserves_explicit_temperature_on_all_apis(self):
+        for path in ('/v1/chat/completions', '/v1/messages', '/v1/responses'):
+            for reserve in (0, 64):
+                for explicit in (False, True):
+                    with self.subTest(path=path, reserve=reserve, explicit=explicit), redirect_stderr(io.StringIO()):
+                        ctx = self.looping_ctx()
+                        ctx.thinking_answer_reserve = reserve
+                        body = dict(base_body(path), thinking_budget=0)
+                        body['max_output_tokens' if path.endswith('responses') else 'max_tokens'] = 128
+                        if explicit:
+                            body['temperature'] = 1.0
+                        self.assertEqual(post(ctx, path, body)[0], 200)
+                        calls = ctx.worker.stream_tokens.call_args_list
+                        self.assertEqual([c.kwargs['temperature'] for c in calls], [1.0, 1.0 if explicit else 0.7])
+
     def test_decode_excludes_first_token_of_each_phase(self):
         for with_ms in (False, True):
             for length in (1, 5):
@@ -127,6 +144,73 @@ class PhaseAccounting(unittest.TestCase):
         self.assertEqual(events[0][1], ids)
         self.assertIn('repeated_answer_tail', log.getvalue())
 
+    def test_nonstream_disconnect_closes_worker_without_sending_success(self):
+        for path in ('/v1/chat/completions', '/v1/messages', '/v1/responses'):
+            ctx = make_server_ctx()
+            closed = []
+
+            def generate(*args, **kwargs):
+                try:
+                    yield 'tokens', [65, 66]
+                    yield 'tokens', [67]
+                    self.fail('resumed after disconnect')
+                finally:
+                    closed.append(True)
+
+            ctx.worker.stream_tokens = generate
+            handler = serve.make_handler(ctx)
+            data = json.dumps(base_body(path)).encode()
+            request = f'POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: {len(data)}\r\n\r\n'.encode() + data
+            with self.subTest(path=path), patch.object(serve, 'make_handler', return_value=handler), \
+                    patch.object(handler, '_peer_closed', side_effect=[False, True]):
+                self.assertEqual(wire(ctx, request), b'')
+                self.assertEqual(closed, [True])
+                self.assertEqual((ctx.requests_total, ctx.active_requests), (1, 0))
+                self.assertEqual((ctx.last_finish_reason, ctx.last_stop_reason), ('cancelled', 'client_disconnect'))
+                self.assertEqual(ctx.last_completion_tokens, 2)
+                self.assertIs(ctx.last_timing_complete, False)
+
+    def test_early_stop_omits_rates_and_clears_previous_telemetry(self):
+        for path in ('/v1/chat/completions', '/v1/messages'):
+            for stream in (False, True):
+                ctx = make_server_ctx()
+                body = dict(base_body(path), reasoning_effort='off', stream=stream)
+                body['stop' if path.endswith('completions') else 'stop_sequences'] = ['ok']
+                ctx.last_decode_tps = 10.0
+                handler = serve.make_handler(ctx)
+                events = []
+                with self.subTest(path=path, stream=stream), redirect_stderr(io.StringIO()) as log, \
+                        patch.object(serve, 'make_handler', return_value=handler), \
+                        patch.object(handler, '_send_sse', lambda self, obj: events.append(obj) or True), \
+                        patch.object(handler, '_send_sse_event', lambda self, name, obj: events.append(obj) or True), \
+                        patch.object(serve, 'probe_gpu_memory', return_value={}):
+                    code, response, _ = post(ctx, path, body)
+                    self.assertEqual(code, 200)
+                    self.assertIn('prefill=n/a tok/s decode=n/a tok/s accept=n/a', log.getvalue())
+                    if path.endswith('completions'):
+                        t = (events[-1] if stream else response)['timings']
+                        self.assertFalse({'prefill_tokens_per_second', 'decode_tokens_per_second', 'spec_avg_accept'} & t.keys())
+                        self.assertIs(t['timing_complete'], False)
+                        self.assertEqual((t['timed_tokens'], t['untimed_tokens'], t['completion_tokens']), (0, 2, 2))
+                    snap = ctx.get_telemetry()
+                    self.assertEqual(snap['last_completion_tokens'], 2)
+                    self.assertIs(snap['last_timing_complete'], False)
+                    self.assertFalse({'last_decode_tps', 'last_prefill_tps', 'last_avg_accept'} & snap.keys())
+
+    def test_anthropic_sse_close_failure_cannot_leak_active_request(self):
+        ctx = make_server_ctx()
+        handler = Mock()
+        handler._peer_closed.return_value = False
+        gen = Mock()
+        gen.__iter__ = Mock(return_value=iter([('tokens', [65])]))
+        gen.close.side_effect = RuntimeError('close failed')
+        ctx.worker.stream_tokens = Mock(return_value=gen)
+        body = dict(base_body('/v1/messages'), reasoning_effort='off', stream=True, stop_sequences=['A'])
+        with self.assertRaisesRegex(RuntimeError, 'close failed'):
+            serve.make_handler(ctx)._handle_anthropic_messages(handler, body)
+        self.assertEqual((ctx.requests_total, ctx.active_requests), (1, 0))
+        gen.close.assert_called_once()
+
     def test_metal_does_not_drop_requested_sampling(self):
         ctx = make_server_ctx()
         ctx.track = 'metal'
@@ -151,6 +235,26 @@ class PhaseAccounting(unittest.TestCase):
                     with self.assertRaises(SystemExit) as err:
                         serve.main()
                     self.assertEqual(err.exception.code, 2)
+
+    def test_unsigned_seed_on_full_delta_and_retry_commands(self):
+        worker = serve.EngineWorker.__new__(serve.EngineWorker)
+        worker.default_mode = 'hybrid'
+        worker.sampling_enabled = worker.sample_penalties_supported = worker.delta_prompt_supported = True
+        worker.lock = serve.threading.Lock()
+        worker.proc = Mock()
+        worker.proc.poll.return_value = None
+        prefix = list(range(100))
+        for penalty in (0, 1):
+            for seed in (-1, -(2**63), 0, 2**64 - 1):
+                with self.subTest(seed=seed, penalty=penalty):
+                    worker.proc.stdin = io.StringIO()
+                    worker._last_prompt_arr = serve._prompt_to_i64_array(prefix)
+                    lines = iter(['ERR prefix_mismatch', 'T 10', 'DONE 1 10 0 1'])
+                    with patch.object(serve, '_engine_lines', return_value=lines):
+                        list(worker.stream_tokens(prefix + [100], 1, [], seed=seed, img_lines=[], presence_penalty=penalty))
+                    commands = [line.split() for line in worker.proc.stdin.getvalue().splitlines()]
+                    self.assertEqual([c[0] for c in commands], ['GEN_DSP', 'GEN_SP'] if penalty else ['GEN_DS', 'GEN_S'])
+                    self.assertEqual([c[6] for c in commands], [str(seed % (1 << 64))] * 2)
 
     def test_image_on_a_shared_prefix_is_sent_once(self):
         worker = serve.EngineWorker.__new__(serve.EngineWorker)

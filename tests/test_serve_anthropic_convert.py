@@ -39,6 +39,12 @@ class AnthropicConversionTests(unittest.TestCase):
         self.assertEqual(fake["reasoning_effort"], "high")
         self.assertEqual(fake["thinking"], {"type": "enabled", "budget_tokens": 512})
 
+    def test_error_status_reaches_template_without_changing_result_text(self):
+        for is_error in (True, False):
+            result = {"type": "tool_result", "tool_use_id": "call", "content": "result", "is_error": is_error}
+            msgs, _, _ = anthropic_to_openai({"messages": [{"role": "user", "content": [result]}]})
+            self.assertEqual(msgs, [{"role": "tool", "tool_call_id": "call", "content": "result", "is_error": is_error}])
+
     def test_disabled_thinking(self):
         _, _, fake = anthropic_to_openai({**BODY, "thinking": {"type": "disabled"}})
         self.assertEqual(fake["reasoning_effort"], "off")

@@ -129,6 +129,42 @@ class ValidationTests(unittest.TestCase):
                 self.assert400("/v1/messages", b)
                 self.assert400("/v1/messages/count_tokens", {k: v for k, v in b.items() if k != "max_tokens"})
 
+    def test_reject_media_by_block_type_before_encoding(self):
+        self.ctx.encode_chat = Mock(side_effect=AssertionError("media reached template"))
+        for block in ({"type": "image", "source": {"type": "url", "url": "https://example.invalid/i"}},
+                      {"type": "image_url", "image_url": {"url": "https://example.invalid/i"}},
+                      {"type": "input_image", "file_id": "abc"}, {"type": "video_url"},
+                      {"type": "input_audio"}, {"type": "document"},
+                      {"type": "image", "source": {"type": "base64", "data": "AA=="}}):
+            for path in APIs:
+                msg = {"role": "user", "content": [block]}
+                with self.subTest(path=path, block=block):
+                    if path == "/v1/responses":
+                        for item in (msg, block, {"type": "function_call_output", "output": [block]}):
+                            self.assert400(path, {"input": [item]})
+                    else:
+                        self.assert400(path, {"messages": [msg]})
+                        result = {"type": "tool_result", "content": [block]}
+                        self.assert400(path, {"messages": [{"role": "user", "content": [result]}]})
+                        if path.startswith("/v1/messages"):
+                            self.assert400(path, dict(base_body(path), system=[block]))
+        self.ctx.encode_chat.assert_not_called()
+        self.assertFalse(FakeWorker.calls)
+
+    def test_tool_arguments_are_not_media_blocks(self):
+        arg = {"type": "image", "source": {"type": "base64", "data": "AA=="}}
+        for path in APIs:
+            if path == "/v1/responses":
+                body = {"input": [{"type": "function_call", "name": "make", "arguments": arg}]}
+            elif path == "/v1/chat/completions":
+                call = {"function": {"name": "make", "arguments": arg}}
+                body = {"messages": [{"role": "assistant", "tool_calls": [call]}]}
+            else:
+                call = {"type": "tool_use", "name": "make", "input": arg}
+                body = {"messages": [{"role": "assistant", "content": [call]}]}
+            with self.subTest(path=path):
+                self.assertEqual(post(self.ctx, path, body)[0], 200)
+
     def test_invalid_tools_model_stream_options_400(self):
         for path in APIs:
             for extra in ({"tools": 5}, {"tools": "x"}, {"model": 5}):
@@ -208,7 +244,8 @@ class ValidationTests(unittest.TestCase):
                     self.ctx.extract_sampling(extra)
 
     def test_invalid_tool_entries_400(self):
-        bads = [[42], ["x"], [None], [[]], [{"function": 42}],
+        bads = [[42], ["x"], [None], [[]], [{"function": 42}], [{"type": "web_search"}],
+                [{"name": "search", "type": "web_search"}], [{"function": {}}], [{"name": "  "}],
                 [{"type": "function", "function": {"name": 5}}],
                 [{"type": "function", "function": {"name": None}}]]
         for path in APIs:
@@ -222,13 +259,25 @@ class ValidationTests(unittest.TestCase):
                 with self.subTest(path=path, tools=tools):
                     self.assert400(path, b)
 
+    def test_ambiguous_history_arguments_preserve_raw_text(self):
+        for raw_args in ('{"x":1e400}', '{"x":[{"k":1,"k":2}]}'):
+            call = {"function": {"name": "demo", "arguments": raw_args}}
+            history = [{"role": "assistant", "tool_calls": [call]}]
+            converted = serve.normalize_messages_for_qwen4(history)[0]
+            self.assertEqual(converted["tool_calls"][0]["function"]["arguments"], {"raw": raw_args})
+
     def test_valid_tool_shapes_preserved(self):
+        schema = {"type": "object", "properties": {"x": {"type": "string"}}}
+        fn = {"name": "f", "description": "demo", "parameters": schema}
+        nested = {"type": "function", "function": fn}
+        self.ctx.tokenizer.apply_chat_template = Mock(return_value=[1])
         for path in APIs:
-            for tools in ([{"type": "function", "function": {"name": "f", "parameters": {"type": "object", "properties": {}}}}],
-                          [{"name": "f", "input_schema": {"type": "object", "properties": {}}}]):
-                b = base_body(path); b["tools"] = tools
-                st, resp, _ = post(self.ctx, path, b)
-                self.assertEqual(st, 200, f"{path} tools={tools} -> {st} {resp}")
+            for tool in (nested, dict(fn, type="function"), fn,
+                         {"name": "f", "description": "demo", "input_schema": schema}):
+                with self.subTest(path=path, tool=tool):
+                    st, resp, _ = post(self.ctx, path, dict(base_body(path), tools=[tool]))
+                    self.assertEqual(st, 200, resp)
+                    self.assertEqual(self.ctx.tokenizer.apply_chat_template.call_args.kwargs["tools"], [nested])
 
     def test_valid_compat_preserved(self):
         for path in APIs:
