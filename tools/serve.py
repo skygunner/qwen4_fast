@@ -49,7 +49,7 @@ from contextlib import ExitStack, closing, redirect_stderr, redirect_stdout, sup
 from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, TextIO, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, TextIO, Tuple
 
 
 STOP_TOKEN_IM_END = 248046      # <|im_end|>
@@ -1181,28 +1181,38 @@ def _close_generator(gen: Any) -> None:
         close()
 
 
-def _engine_lines(proc):
+def _engine_lines(proc, on_wait=None):
     """Bound a blocked pipe read, including partial lines and cancellation drains."""
     timeout = ENGINE_READ_TIMEOUT_S
     done = threading.Event()
     deadline = None
 
+    reading = threading.Lock()
+    interval = min(timeout, 0.1) if on_wait else timeout
+
     def watch():
-        delay = timeout
+        delay = interval
         while not done.wait(delay):
-            end = deadline
-            delay = timeout if end is None else end - time.monotonic()
-            if delay <= 0:
-                print(f"[serve] engine read timed out after {timeout:g}s", file=sys.stderr)
-                proc.kill()
-                return
+            with reading:
+                delay = interval if deadline is None else min(interval, deadline - time.monotonic())
+                if delay <= 0:
+                    print(f"[serve] engine read timed out after {timeout:g}s", file=sys.stderr)
+                    proc.kill()
+                    return
+                if deadline is not None and on_wait:
+                    on_wait()
 
     threading.Thread(target=watch, daemon=True).start()
     try:
         while True:
-            deadline = time.monotonic() + timeout
-            line = proc.stdout.readline()
-            deadline = None
+            with reading:
+                deadline = time.monotonic() + timeout
+            try:
+                line = proc.stdout.readline()
+            finally:
+                # Finish pending cancellation before retry or lock handoff.
+                with reading:
+                    deadline = None
             if not line:
                 if proc.poll() is None:
                     proc.kill()
@@ -1288,11 +1298,15 @@ class TeeStream:
 class EngineWorker:
     """Thread-safe manager around the persistent `--serve-stdin` CUDA engine process."""
 
+    cancel_id_supported = False
+
     def __init__(self, cmd: List[str], default_mode: str = "hybrid", sampling_enabled: bool = False):
         self.cmd = cmd
         self.default_mode = default_mode
         self.sampling_enabled = sampling_enabled
         self.proc: Optional[subprocess.Popen[str]] = None
+        self._cancel_fd = None
+        self._request_id = 0
         self.pending_img_lines: List[str] = []  # IMG stdin lines queued before the next GEN
         self.lock = threading.Lock()
         # Set from the engine's `CAPS ...` handshake (see start()). Older binaries
@@ -1324,15 +1338,23 @@ class EngineWorker:
                 env["LD_LIBRARY_PATH"] = ":".join(extra_libs + ([cur_ld] if cur_ld else []))
         # Custom engine arguments can include arbitrary credentials.
         print(f"[serve] Starting engine: {shlex.quote(self.cmd[0])}", flush=True)
-        self.proc = subprocess.Popen(
-            self.cmd,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            bufsize=1,
-            env=env,
-        )
+        env.pop("QWEN4_CANCEL_FD", None)
+        pass_fds = ()
+        if sys.platform.startswith("linux"):
+            reader, self._cancel_fd = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+            env["QWEN4_CANCEL_FD"] = str(reader)
+            pass_fds = (reader,)
+        try:
+            self.proc = subprocess.Popen(
+                self.cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, bufsize=1, env=env, pass_fds=pass_fds,
+            )
+        except BaseException:
+            self.stop()
+            raise
+        finally:
+            for fd in pass_fds:
+                os.close(fd)
         assert self.proc.stderr is not None
         assert self.proc.stdout is not None
 
@@ -1362,6 +1384,7 @@ class EngineWorker:
             raise
 
     def _wait_for_ready(self) -> None:
+        self.cancel_id_supported = False
         self.cancel_supported = False
         self.delta_prompt_supported = False
         self.sample_penalties_supported = False
@@ -1379,7 +1402,9 @@ class EngineWorker:
             if s.startswith("CAPS"):
                 # e.g. `CAPS cancel_sigusr1 delta_prompt sample_penalties`
                 caps = set(s.split()[1:])
-                self.cancel_supported = "cancel_sigusr1" in caps and hasattr(signal, "SIGUSR1")
+                self.cancel_id_supported = "cancel_id" in caps and self._cancel_fd is not None
+                self.cancel_supported = self.cancel_id_supported or (
+                    "cancel_sigusr1" in caps and hasattr(signal, "SIGUSR1"))
                 self.delta_prompt_supported = "delta_prompt" in caps
                 self.sample_penalties_supported = "sample_penalties" in caps
                 self.sample_history_supported = "sample_history" in caps
@@ -1396,14 +1421,22 @@ class EngineWorker:
                 print(f"[engine] {s}", flush=True)
 
     def request_cancel(self) -> bool:
-        """Ask the native engine to stop the in-flight generation at its next decode step.
+        """Ask the native engine to stop at a prefill or decode safe point.
 
-        Returns True when the signal was delivered. Engines without the
-        `CAPS cancel_sigusr1` handshake are left alone on purpose: SIGUSR1's default action
-        is to terminate the process, which would drop the weights out of VRAM.
+        Prefer a request ID. Only legacy workers advertising cancel_sigusr1
+        may receive SIGUSR1, whose default action would terminate the process.
         """
         if not self.cancel_supported:
             return False
+        if self.cancel_id_supported:
+            fd = self._cancel_fd
+            if fd is None:
+                return False
+            try:
+                os.write(fd, f"{self._request_id}\n".encode("ascii"))
+                return True
+            except OSError:
+                return False  # Never fall back to an unscoped signal for a tagged request.
         sig = getattr(signal, "SIGUSR1", None)
         if sig is None or self.proc is None or self.proc.poll() is not None:
             return False
@@ -1414,6 +1447,10 @@ class EngineWorker:
             return False
 
     def stop(self) -> None:
+        if getattr(self, "_cancel_fd", None) is not None:
+            os.close(self._cancel_fd)
+            self._cancel_fd = None
+        self.cancel_id_supported = self.cancel_supported = False
         proc = self.proc
         if proc is not None and proc.poll() is None:
             try:
@@ -1460,10 +1497,12 @@ class EngineWorker:
         min_p: float = 0.0,
         generated_suffix: int = 0,
         rng_offset: Optional[int] = None,
+        peer_closed: Optional[Callable[[], bool]] = None,
     ) -> Iterable[Tuple[str, Any]]:
         """
         Yield ('tokens', [id, ...]) as each speculative verify step completes,
-        ending with ('done', stats_dict) or raising RuntimeError on ERR.
+        With rng_offset, yield ('sampled_tokens', (ids, draw_mask)) instead of token lists.
+        End with ('done', stats_dict) or ('cancelled', None) after a disconnect.
         """
         use_mode = mode or self.default_mode
         stops_csv = ",".join(str(x) for x in stop_ids) if stop_ids else "-"
@@ -1526,39 +1565,55 @@ class EngineWorker:
             used_delta = lcp >= 64
             req_line = format_request(used_delta)
 
-            def _send(line_to_send: str, with_imgs: bool = True) -> None:
-                assert self.proc is not None and self.proc.stdin is not None
-                try:
-                    if with_imgs:
-                        for il in img_lines:
-                            self.proc.stdin.write(il)
-                    self.proc.stdin.write(line_to_send)
-                    self.proc.stdin.flush()
-                except BrokenPipeError:
-                    self.start()
+            def _send(line_to_send: str) -> None:
+                for attempt in range(2):
                     assert self.proc is not None and self.proc.stdin is not None
-                    full_line = format_request()
-                    if with_imgs:
+                    if self.cancel_id_supported:
+                        self._request_id += 1
+                        line_to_send = f"REQ {self._request_id} {line_to_send}"
+                    try:
                         for il in img_lines:
                             self.proc.stdin.write(il)
-                    self.proc.stdin.write(full_line)
-                    self.proc.stdin.flush()
+                        self.proc.stdin.write(line_to_send)
+                        self.proc.stdin.flush()
+                        return
+                    except BrokenPipeError:
+                        if attempt:
+                            raise
+                        self.start()
+                        line_to_send = format_request()
 
             _send(req_line)
             if cur_arr is not None and self.delta_prompt_supported:
                 self._last_prompt_arr = cur_arr
 
-            finished = False
+            finished = disconnected = False
+
+            def check_disconnect():
+                nonlocal disconnected
+                if not disconnected and peer_closed():
+                    disconnected = True
+                    self.request_cancel()
+
+            def cancelled_line(s):
+                return self.cancel_id_supported and s == f"CANCELLED {self._request_id}"
+
             try:
-                for line in _engine_lines(self.proc):
+                for line in _engine_lines(self.proc, check_disconnect if peer_closed else None):
                     if not line:
                         rc = self.proc.wait()
-                        self.proc = None
-                        self._last_prompt_arr = None
+                        self.stop()
                         finished = True
                         raise RuntimeError(f"Engine process crashed mid-generation (rc={rc})")
                     s = line.strip()
                     if not s:
+                        continue
+                    if cancelled_line(s) or (disconnected and s.startswith(("DONE ", "ERR "))):
+                        finished = True
+                        self._last_prompt_arr = None
+                        yield ("cancelled", None)
+                        return
+                    if disconnected:
                         continue
                     if s.startswith("TR "):
                         mask, _, csv = s[3:].partition(" ")
@@ -1606,19 +1661,18 @@ class EngineWorker:
                         self._last_prompt_arr = None
                         raise ValueError(err_msg)
             finally:
-                # If the client cancelled/disconnected mid-stream (Esc in OpenCode, Stop in the UI,
-                # closed tab, dropped Wi-Fi), tell the engine to stop NOW instead of burning the rest
-                # of max_new tokens, then drain until DONE/ERR so the stdin protocol never desyncs.
+                # Generator close must drain through the current terminal line under self.lock.
                 if not finished and self.proc is not None and self.proc.stdout is not None:
-                    cancelled = self.request_cancel()
+                    self._last_prompt_arr = None
+                    cancelled = not disconnected and self.request_cancel()
                     drain_t0 = time.monotonic()
                     for dline in _engine_lines(self.proc):
                         if not dline:
                             self.proc.wait()
-                            self.proc = None
+                            self.stop()
                             break
                         ds = dline.strip()
-                        if ds.startswith("DONE ") or ds.startswith("ERR "):
+                        if cancelled_line(ds) or ds.startswith(("DONE ", "ERR ")):
                             break
                     drain_dt = time.monotonic() - drain_t0
                     if cancelled and drain_dt > CLIENT_CANCEL_DRAIN_WARN_S:
@@ -2203,6 +2257,7 @@ class ServerContext:
         min_p: float = 0.0,
         starts_in_think: bool = False,
         answer_temperature: Optional[float] = None,
+        peer_closed: Optional[Callable[[], bool]] = None,
     ) -> Iterable[Tuple[str, Any]]:
         """`worker.stream_tokens` for one reply; with a thinking budget or loop guard, up to two generations."""
         pen_kw: Dict[str, Any] = {}
@@ -2213,6 +2268,8 @@ class ServerContext:
                 "repetition_penalty": repetition_penalty,
                 "min_p": min_p,
             }
+        if peer_closed and isinstance(self.worker, EngineWorker):
+            pen_kw["peer_closed"] = peer_closed
         use_loop_guard = self.thinking_loop_guard and starts_in_think
         use_answer_reserve = (
             starts_in_think
@@ -2304,6 +2361,9 @@ class ServerContext:
                     if ev_type == "done":
                         stats = payload
                         break
+                    if ev_type == "cancelled":
+                        yield (ev_type, payload)
+                        return
                     # Commit only the prefix exposed to this reply, excluding speculative overshoot.
                     if ev_type == "sampled_tokens":
                         payload, mask = payload
@@ -3533,13 +3593,13 @@ def make_handler(ctx: ServerContext):
                         gen = ctx.stream_reply(
                             prompt_ids, max_tokens, think_budget,
                             mode=req_mode, temperature=s_temp, top_p=s_top_p, top_k=s_top_k, seed=s_seed,
-                            **extra_kw,
+                            peer_closed=self._peer_closed, **extra_kw,
                         )
                         for ev_type, payload in gen:
                             if ev_type == "done":
                                 stats = payload
                                 break
-                            if self._peer_closed():
+                            if ev_type == "cancelled" or self._peer_closed():
                                 self.close_connection = True
                                 stop_reason = "cancelled"
                                 return
@@ -3727,12 +3787,12 @@ def make_handler(ctx: ServerContext):
                 gen = ctx.stream_reply(
                     prompt_ids, max_tokens, think_budget,
                     mode=req_mode, temperature=s_temp, top_p=s_top_p, top_k=s_top_k, seed=s_seed,
-                    **extra_kw,
+                    peer_closed=self._peer_closed, **extra_kw,
                 )
                 for ev_type, payload in gen:
                     if ev_type == "done":
                         stats = payload; break
-                    if not alive or self._peer_closed():
+                    if ev_type == "cancelled" or not alive or self._peer_closed():
                         stop_reason = "cancelled"
                         return
                     if stop_filter.matched is not None:
@@ -4066,13 +4126,13 @@ def make_handler(ctx: ServerContext):
                 gen = ctx.stream_reply(
                     prompt_ids, max_tokens, think_budget,
                     mode=req_mode, temperature=s_temp, top_p=s_top_p, top_k=s_top_k, seed=s_seed,
-                    **extra_kw,
+                    peer_closed=self._peer_closed, **extra_kw,
                 )
                 for ev_type, payload in gen:
                     if ev_type == "done":
                         stats = payload
                         break
-                    if not alive or self._peer_closed():
+                    if ev_type == "cancelled" or not alive or self._peer_closed():
                         self.close_connection = True
                         finish_reason = "cancelled"
                         return
@@ -4252,13 +4312,13 @@ def make_handler(ctx: ServerContext):
                 gen = ctx.stream_reply(
                     prompt_ids, max_tokens, think_budget,
                     mode=req_mode, temperature=s_temp, top_p=s_top_p, top_k=s_top_k, seed=s_seed,
-                    img_lines=img_lines, **(extra_reply_kw or {}),
+                    img_lines=img_lines, peer_closed=self._peer_closed, **(extra_reply_kw or {}),
                 )
                 for ev_type, payload in gen:
                     if ev_type == "done":
                         stats = payload
                         break
-                    if not client_alive or self._peer_closed():
+                    if ev_type == "cancelled" or not client_alive or self._peer_closed():
                         finish_reason = "cancelled"
                         return
                     batch_think: List[int] = []
@@ -4487,13 +4547,13 @@ def make_handler(ctx: ServerContext):
                     gen = ctx.stream_reply(
                         prompt_ids, max_tokens, think_budget,
                         mode=req_mode, temperature=s_temp, top_p=s_top_p, top_k=s_top_k, seed=s_seed,
-                        img_lines=img_lines, **(extra_reply_kw or {}),
+                        img_lines=img_lines, peer_closed=self._peer_closed, **(extra_reply_kw or {}),
                     )
                     for ev_type, payload in gen:
                         if ev_type == "done":
                             stats = payload
                             break
-                        if self._peer_closed():
+                        if ev_type == "cancelled" or self._peer_closed():
                             self.close_connection = True
                             finish_reason = "cancelled"
                             return

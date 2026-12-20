@@ -126,7 +126,7 @@ struct WinMmapUVA {
 
 #include <type_traits>
 #include "q4iq_file.hpp"
-#include "generation_request.hpp"
+#include "generation_cancel.hpp"
 #include "ple_table_iq.hpp"
 #include "kernels_iq_sm86.cuh"
 #include "cpu_moe_iq.hpp"
@@ -136,19 +136,6 @@ struct WinMmapUVA {
 #include "cli_prompts.hpp"  // shared direct-CLI prompt parsing (IQ + Metal)
 
 // ---------------------------------------------------------------------------------------
-// Generation cancellation: the Python server sends SIGUSR1 when the HTTP client disappears
-// mid-stream, so the decode loop can break at the next step instead of burning the remaining
-// max_new tokens while the single engine lock is held (see tools/serve.py request_cancel()).
-#if defined(SIGUSR1)
-static volatile std::sig_atomic_t g_q4_cancel_req = 0;
-static void q4_on_cancel_signal(int) { g_q4_cancel_req = 1; }
-static inline bool q4_cancel_pending() {
-    if (g_q4_cancel_req == 0) return false;
-    g_q4_cancel_req = 0;
-    return true;
-}
-#endif
-
 using namespace q4iq;
 
 #define CUDA_CHECK(call) do { \
@@ -3637,6 +3624,7 @@ struct Qwen4IQEngine {
             }
             std::vector<uint64_t> gserial(cur_groups.size(), 0);
             for (size_t g = 0; g < cur_groups.size(); ++g) {
+                if (q4_ipc::cancel.pending()) return -1;
                 VGroup& gr = cur_groups[g];
                 const int npx = gr.w / 16, npy = gr.h / 16;
                 const size_t rows = (size_t)gr.nx * gr.ny;
@@ -3832,6 +3820,14 @@ struct Qwen4IQEngine {
         };
         std::future<std::string> next_ple;
         for (int p = start_pos; p < N;) {
+            // Bound queued work without stopping PLE lookahead during the preceding chunk.
+            if (p > start_pos && q4_ipc::cancel.tagged()) CUDA_CHECK(cudaStreamSynchronize(stream));
+            if (q4_ipc::cancel.pending()) {
+                // Join lookahead before releasing the prompt or resetting PLE staging.
+                if (next_ple.valid()) next_ple.wait();
+                CUDA_CHECK(cudaStreamSynchronize(stream));
+                return -1;
+            }
             const int B = batch_size(p);
             PoolGuard _pg_tail(cpu_pool, hybrid_offload && B <= 8);
             bool is_last = (p + B == N);
@@ -3848,6 +3844,10 @@ struct Qwen4IQEngine {
                 if (!err.empty()) {
                     fprintf(stderr, "ERROR: PLE lookahead failed: %s\n", err.c_str());
                     std::exit(1);
+                }
+                if (q4_ipc::cancel.pending()) {
+                    CUDA_CHECK(cudaStreamSynchronize(stream));
+                    return -1;
                 }
                 CUDA_CHECK(cudaEventSynchronize(ple_stage_ev));
                 memcpy(h_ple_stage, ple_prefetch_stage.data(), (size_t)B * PLE_NUM_HEADS * ple_row_bytes);
@@ -3982,6 +3982,7 @@ struct Qwen4IQEngine {
         double t0 = now_sec();
         int64_t tok = prefill(prompt_ids, &rng, use_sampling ? &tracker : nullptr);
         pf_sec = now_sec() - t0;
+        if (tok < 0 || q4_ipc::cancel.pending()) return {};
         if (use_sampling) tracker.on_emit(tok);
 
         std::vector<int64_t> out;
@@ -4005,9 +4006,7 @@ struct Qwen4IQEngine {
         int64_t tok = out.back();
         int ns_steps = 0;
         while ((int)out.size() < max_new && max_seq - cur_pos > 1) {
-#if defined(SIGUSR1)
-            if (q4_cancel_pending()) break;  // client disconnected mid-stream: free the GPU now
-#endif
+            if (q4_ipc::cancel.pending()) break;
             CUDA_CHECK(cudaMemcpyAsync(d_tok_ids, &tok, sizeof(int64_t), cudaMemcpyHostToDevice, stream));
             CUDA_CHECK(cudaMemcpyAsync(d_pos, &cur_pos, sizeof(int), cudaMemcpyHostToDevice, stream));
             ple_stage_batch(&tok, 1, nullptr);
@@ -4030,6 +4029,7 @@ struct Qwen4IQEngine {
                 maybe_adapt_vram_cache(48, 0.92f, false, false);
             }
             cur_pos += 1;
+            if (q4_ipc::cancel.pending()) break;
             out.push_back(tok);
             if (stream_tokens) rng.emit(&tok, 1);
             if (std::find(stop_ids.begin(), stop_ids.end(), tok) != stop_ids.end()) break;
@@ -4100,6 +4100,7 @@ struct Qwen4IQEngine {
         double t0 = now_sec();
         int64_t anchor = prefill(prompt_ids, &rng, use_sampling ? &tracker : nullptr);
         pf_sec = now_sec() - t0;
+        if (anchor < 0 || q4_ipc::cancel.pending()) return {};
         if (use_sampling) tracker.on_emit(anchor);
 
         std::vector<int64_t> hist = prompt_ids;
@@ -4160,9 +4161,7 @@ struct Qwen4IQEngine {
         }
 
         while ((int)out.size() < max_new && max_seq - cur_pos > 8) {
-#if defined(SIGUSR1)
-            if (q4_cancel_pending()) break;  // client disconnected mid-stream: free the GPU now
-#endif
+            if (q4_ipc::cancel.pending()) break;
             int T = 8;
             bool got_lookup = false;
             SuffixHintIQ suf_hint{};
@@ -4447,6 +4446,7 @@ struct Qwen4IQEngine {
                 }
                 if (is_stop(tok)) { stopped = true; break; }
             }
+            if (q4_ipc::cancel.tagged() && q4_ipc::cancel.pending()) break;
             if (stream_tokens && out.size() > prev_sz) {
                 rng.emit(out.data() + prev_sz, out.size() - prev_sz);
             }
@@ -4892,8 +4892,8 @@ int main(int argc, char** argv) {
         eng.generate_nospec(w_ids, 4, stop_ids, wp, wd, false);
         if (eng.has_dflash) eng.generate_spec(w_ids, 8, stop_ids, true, wp, wd, wa, false);
 #if defined(SIGUSR1)
-        std::signal(SIGUSR1, q4_on_cancel_signal);
-        printf("CAPS cancel_sigusr1 delta_prompt sample_penalties%s\n", eng.enable_sampling ? " sample_history sample_rng_resume" : "");
+        std::signal(SIGUSR1, q4_ipc::cancel_signal);
+        printf("CAPS cancel_sigusr1 delta_prompt sample_penalties%s%s\n", eng.enable_sampling ? " sample_history sample_rng_resume" : "", q4_ipc::cancel.configure());
         fflush(stdout);
 #else
         printf("CAPS delta_prompt sample_penalties%s\n", eng.enable_sampling ? " sample_history sample_rng_resume" : "");
@@ -4910,7 +4910,7 @@ int main(int argc, char** argv) {
             if (line.empty()) continue;
             if (line == "QUIT") break;
             q4_ipc::Fields fields{line};
-            const auto cmd = fields.next();
+            auto cmd = fields.next();
             // A rejected command consumes its images, including a delta retried with fresh IMG lines.
             std::vector<Qwen4IQEngine::VGroup> images;
             images.swap(eng.pending_groups);
@@ -4946,6 +4946,10 @@ int main(int argc, char** argv) {
                 eng.pending_groups.swap(images);
                 continue;  // silent: GEN line follows and carries the response
             }
+            uint64_t request_id;
+            if (!q4_ipc::cancel.unwrap(cmd, fields, request_id)) {
+                printf("ERR bad_request\n"); fflush(stdout); continue;
+            }
             q4_ipc::GenRequest req;
             if (const char* err = req.parse(cmd, fields, default_sample, last_prompt_ids, eng.has_dflash, eng.enable_sampling)) {
                 printf("ERR %s\n", err);
@@ -4968,14 +4972,29 @@ int main(int argc, char** argv) {
             const auto& req_stops = req.default_stops ? stop_ids : req.stops;
             double pf_s = 1e-9, dec_s = 1e-9, avg_acc = 1.0;
             std::vector<int64_t> out;
-#if defined(SIGUSR1)
-            g_q4_cancel_req = 0;  // clear any late SIGUSR1 from the previous request
-#endif
+            q4_ipc::cancel.begin(request_id);
             if (req.mode == "nospec") {
                 out = eng.generate_nospec(req.prompt, req.max_new, req_stops, pf_s, dec_s, true);
             } else {
                 bool use_pl = (req.mode == "hybrid");
                 out = eng.generate_spec(req.prompt, req.max_new, req_stops, use_pl, pf_s, dec_s, avg_acc, true);
+            }
+            if (q4_ipc::cancel.pending()) {
+                CUDA_CHECK(cudaDeviceSynchronize());
+                eng.reset_state();
+                eng.persist_ngram4_pos.clear();
+                eng.persist_ngram4_toks.clear();
+                eng.pending_groups.clear();
+                eng.cur_groups.clear();
+                eng.vis_splice_active = false;
+                eng.img_pad_id = -1;
+                eng.vis_cache_hits = eng.vis_cache_miss = 0;
+                last_prompt_ids.clear();
+                if (request_id) {
+                    printf("CANCELLED %llu\n", (unsigned long long)request_id);
+                    fflush(stdout);
+                    continue;
+                }
             }
             eng.log_ple_stats();
             if (eng.prefix_cache.enabled) {

@@ -1,5 +1,7 @@
 """Check continuation IPC against synthetic workers without touching an engine."""
 import io
+import os
+import sys
 import shutil
 import subprocess
 import tempfile
@@ -88,7 +90,7 @@ class SampleHistoryTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as tmp:
             binary = str(Path(tmp) / 'sample')
-            subprocess.run(['g++', '-std=c++17', '-Icsrc', 'tests/sample_stream_fixture.cpp',
+            subprocess.run(['g++', '-std=c++17', '-pthread', '-Icsrc', 'tests/sample_stream_fixture.cpp',
                             '-o', binary], cwd=root, check=True, timeout=60)
             ctx = make_server_ctx()
             ctx.worker = serve.EngineWorker([binary], sampling_enabled=True)
@@ -98,6 +100,16 @@ class SampleHistoryTests(unittest.TestCase):
                     return [t for kind, ids in events if kind == 'tokens' for t in ids]
                 baseline = generate(None)
                 self.assertEqual(len(baseline), 100)
+                if sys.platform.startswith('linux'):
+                    self.assertTrue(ctx.worker.cancel_id_supported)
+                    for _ in range(3):
+                        cancelled = list(ctx.stream_reply([88] * 70, 100, (2, 1), seed=-42,
+                                                          temperature=1, peer_closed=lambda: True))
+                        self.assertEqual(cancelled, [('cancelled', None)])
+                        self.assertIsNone(ctx.worker._last_prompt_arr)
+                        # Delayed duplicate from the prior phase cannot cancel a new one.
+                        os.write(ctx.worker._cancel_fd, f'{ctx.worker._request_id}\n'.encode())
+                        self.assertEqual(generate((9, 1)), baseline)
                 for split in (2, 9, 19, 50):
                     self.assertEqual(generate((split, 1)), baseline)
             finally:

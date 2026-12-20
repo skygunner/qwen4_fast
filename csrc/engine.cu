@@ -45,7 +45,7 @@
 
 #include "model_format.hpp"
 #include "cli_prompts.hpp"
-#include "generation_request.hpp"
+#include "generation_cancel.hpp"
 static_assert(q4::VOCAB_SIZE == q4iq::VOCAB_SIZE);
 #include "kernels_gemm.cuh"
 #include "kernels_ops.cuh"
@@ -64,19 +64,6 @@ static_assert(q4::VOCAB_SIZE == q4iq::VOCAB_SIZE);
 #include "kernels_w24_jmeans_topk.cuh"
 
 // ---------------------------------------------------------------------------------------
-// Generation cancellation: the Python server sends SIGUSR1 when the HTTP client disappears
-// mid-stream, so the decode loop can break at the next step instead of burning the remaining
-// max_new tokens while the single engine lock is held (see tools/serve.py request_cancel()).
-#if defined(SIGUSR1)
-static volatile std::sig_atomic_t g_q4_cancel_req = 0;
-static void q4_on_cancel_signal(int) { g_q4_cancel_req = 1; }
-static inline bool q4_cancel_pending() {
-    if (g_q4_cancel_req == 0) return false;
-    g_q4_cancel_req = 0;
-    return true;
-}
-#endif
-
 #define CUBLAS_CHECK(call)                                                        \
     do {                                                                          \
         cublasStatus_t st__ = (call);                                             \
@@ -4198,6 +4185,9 @@ struct Qwen4Engine {
                 int chunk = std::min(pf_max_c, (int)prompt_ids.size() - pos);
                 int64_t ple_a = (pos >= 2) ? prompt_ids[pos - 2] : PLE_EOS_TOKEN_ID;
                 int64_t ple_b = (pos >= 1) ? prompt_ids[pos - 1] : PLE_EOS_TOKEN_ID;
+                // Bound queued work to one chunk while request cancellation is active.
+                if (pos > start_pos && q4_ipc::cancel.tagged()) CUDA_CHECK(cudaStreamSynchronize(stream));
+                if (q4_ipc::cancel.pending()) return {};
                 bool is_last = (pos + chunk == (int)prompt_ids.size());
                 forward_prefill_chunk(prompt_ids.data() + pos, chunk, pos, ple_a, ple_b, false, is_last);
                 for (int i = 0; i < chunk; ++i) hist.push_back(prompt_ids[pos + i]);
@@ -4229,6 +4219,7 @@ struct Qwen4Engine {
                 set_pos_async(pos);
                 CUDA_CHECK(cudaMemcpyAsync(d_tok_in, prompt_ids.data() + pos, chunk * sizeof(int64_t), cudaMemcpyHostToDevice, stream));
                 bool is_last = (pos + chunk == (int)prompt_ids.size());
+                if (q4_ipc::cancel.pending()) return {};
                 forward_target<8>(d_tok_in, chunk, d_pos, false, false, is_last, !use_short_graph);
                 for (int i = 0; i < chunk; ++i) hist.push_back(prompt_ids[pos + i]);
                 pos += chunk;
@@ -4254,16 +4245,14 @@ struct Qwen4Engine {
         last_prefill_tps = (last_ttft_s > 0.0) ? ((double)pf_last_prefilled / last_ttft_s) : 0.0;
 
         std::vector<int64_t> gen;
+        if (q4_ipc::cancel.pending()) return {};
         gen.push_back(next_tok);
         if (stream_tokens) rng.emit(&next_tok, 1);
 
         cudaGraphExec_t b1_g = use_short_graph ? graph_b1_short : graph_b1;
         auto t0 = std::chrono::high_resolution_clock::now();
         for (int step = 1; step < max_new_tokens; ++step) {
-#if defined(SIGUSR1)
-            if (q4_cancel_pending()) break;  // client disconnected mid-stream: free the GPU now
-#endif
-            if (stop_ids.count(next_tok)) break;
+            if (q4_ipc::cancel.pending() || stop_ids.count(next_tok)) break;
             sync_ple_prev2(hist);
             set_pos_async(pos);
             k_set_i64<<<1, 1, 0, stream>>>(d_tok_in, next_tok);
@@ -4281,6 +4270,7 @@ struct Qwen4Engine {
                 CUDA_CHECK(cudaStreamSynchronize(stream));
                 next_tok = h_pred_pin[0];
             }
+            if (q4_ipc::cancel.pending()) break;
             gen.push_back(next_tok);
             if (stream_tokens) rng.emit(&next_tok, 1);
         }
@@ -4342,10 +4332,13 @@ struct Qwen4Engine {
                 int64_t ple_b = (pos >= 1) ? prompt_ids[pos - 1] : PLE_EOS_TOKEN_ID;
                 bool need_aux = (pos + chunk > df_win_start);
                 bool is_last  = (pos + chunk == (int)prompt_ids.size());
+                if (pos > start_pos && q4_ipc::cancel.tagged()) CUDA_CHECK(cudaStreamSynchronize(stream));
+                if (q4_ipc::cancel.pending()) return {};
                 forward_prefill_chunk(prompt_ids.data() + pos, chunk, pos, ple_a, ple_b, need_aux, is_last);
                 if (need_aux) {
                     int skip = std::max({0, df_win_start - pos, chunk - DFLASH_SLIDING_WIN});
                     for (int off = skip; off < chunk; off += 8) {
+                        if (q4_ipc::cancel.pending()) return {};
                         int n = std::min(8, chunk - off);
                         CUDA_CHECK(cudaMemcpyAsync(
                             d_aux_hidden, d_pf_aux_hidden + (size_t)off * 5 * HIDDEN_SIZE,
@@ -4386,6 +4379,7 @@ struct Qwen4Engine {
                 CUDA_CHECK(cudaMemcpyAsync(d_tok_in, prompt_ids.data() + pos, chunk * sizeof(int64_t), cudaMemcpyHostToDevice, stream));
                 bool need_aux = (pos + chunk > df_win_start);
                 bool is_last  = (pos + chunk == (int)prompt_ids.size());
+                if (q4_ipc::cancel.pending()) return {};
                 forward_target<8>(d_tok_in, chunk, d_pos, need_aux, false, is_last, !use_short_graph);
                 if (need_aux) dflash2_append_context<8>(chunk, d_pos);
                 for (int i = 0; i < chunk; ++i) hist.push_back(prompt_ids[pos + i]);
@@ -4432,6 +4426,7 @@ struct Qwen4Engine {
         }
 
         std::vector<int64_t> gen;
+        if (q4_ipc::cancel.pending()) return {};
         gen.push_back(anchor_tok);
         if (stream_tokens) rng.emit(&anchor_tok, 1);
 
@@ -4482,9 +4477,7 @@ struct Qwen4Engine {
         auto t0 = std::chrono::high_resolution_clock::now();
 
         while ((int)gen.size() < max_new_tokens && !stop_ids.count(anchor_tok)) {
-#if defined(SIGUSR1)
-            if (q4_cancel_pending()) break;  // client disconnected mid-stream: free the GPU now
-#endif
+            if (q4_ipc::cancel.pending()) break;
             // Wave 24C/25: O(1) Full-context longest suffix match (4..16-gram) over [hist..., anchor_tok]!
             //   - match_len >= suffix_ngram (default 12): exact verbatim 0-draft bypass!
             //   - 6 <= match_len < suffix_ngram: grafted into Lattice-DDTree (cures 2K DFlash2 window blindness!)
@@ -4650,6 +4643,7 @@ struct Qwen4Engine {
                 gen.push_back(next_anchor);
                 if (stop_ids.count(next_anchor)) hit_stop = true;
             }
+            if (q4_ipc::cancel.tagged() && q4_ipc::cancel.pending()) break;
             if (stream_tokens && gen.size() > prev_gen_sz) {
                 rng.emit(gen.data() + prev_gen_sz, gen.size() - prev_gen_sz);
             }
@@ -5905,8 +5899,8 @@ int main(int argc, char** argv) {
         const auto default_stops = eng.stop_ids;
         const auto default_sample = eng.sample_cfg;
 #if defined(SIGUSR1)
-        std::signal(SIGUSR1, q4_on_cancel_signal);
-        printf("CAPS cancel_sigusr1 delta_prompt sample_penalties%s\n", eng.enable_sampling ? " sample_history sample_rng_resume" : "");
+        std::signal(SIGUSR1, q4_ipc::cancel_signal);
+        printf("CAPS cancel_sigusr1 delta_prompt sample_penalties%s%s\n", eng.enable_sampling ? " sample_history sample_rng_resume" : "", q4_ipc::cancel.configure());
         fflush(stdout);
 #else
         printf("CAPS delta_prompt sample_penalties%s\n", eng.enable_sampling ? " sample_history sample_rng_resume" : "");
@@ -5923,7 +5917,11 @@ int main(int argc, char** argv) {
             if (line.empty()) continue;
             if (line == "QUIT") break;
             q4_ipc::Fields fields{line};
-            const auto cmd = fields.next();
+            auto cmd = fields.next();
+            uint64_t request_id;
+            if (!q4_ipc::cancel.unwrap(cmd, fields, request_id)) {
+                printf("ERR bad_request\n"); fflush(stdout); continue;
+            }
             q4_ipc::GenRequest req;
             if (const char* err = req.parse(cmd, fields, default_sample, last_prompt_ids, true, eng.enable_sampling, "bad_request")) {
                 printf("ERR %s\n", err);
@@ -5947,14 +5945,24 @@ int main(int argc, char** argv) {
             }
             double tps = 0.0, al = 1.0;
             std::vector<int64_t> out;
-#if defined(SIGUSR1)
-            g_q4_cancel_req = 0;  // clear any late SIGUSR1 from the previous request
-#endif
+            q4_ipc::cancel.begin(request_id);
             if (req.mode == "nospec") {
                 out = eng.generate_nospec(req.prompt, req.max_new, tps, true);
             } else {
                 bool use_sfx = (req.mode == "hybrid");
                 out = eng.generate_dflash2(req.prompt, req.max_new, tps, al, use_sfx, nullptr, nullptr, true);
+            }
+            if (q4_ipc::cancel.pending()) {
+                CUDA_CHECK(cudaDeviceSynchronize());
+                eng.reset_state();
+                eng.persist_ngram4_pos.clear();
+                eng.persist_ngram4_toks.clear();
+                last_prompt_ids.clear();
+                if (request_id) {
+                    printf("CANCELLED %llu\n", (unsigned long long)request_id);
+                    fflush(stdout);
+                    continue;
+                }
             }
             if (eng.prefix_cache.enabled) {
                 fprintf(stderr, "[prefix-cache] reused=%llu prefilled=%llu\n",
