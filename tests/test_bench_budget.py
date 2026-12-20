@@ -17,7 +17,8 @@ class BudgetTest(unittest.TestCase):
 
             def respond(request, **kwargs):
                 sent.append(json.loads(request.data))
-                return io.BytesIO(b'data: {"usage":{"completion_tokens":2,"prompt_tokens":10}}\n\ndata: [DONE]\n')
+                return io.BytesIO(b'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}],'
+                                  b'"usage":{"completion_tokens":2,"prompt_tokens":10}}\n\ndata: [DONE]\n')
 
             with tempfile.TemporaryDirectory() as tmp:
                 args = ['bench', '--url', 'http://localhost', '--model', 'test', '--label', 'test',

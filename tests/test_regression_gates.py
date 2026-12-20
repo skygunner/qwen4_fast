@@ -104,6 +104,10 @@ class ParityTests(unittest.TestCase):
             self.assertNotEqual(self.check_bench(bad, "both", "--needle-len", "64")[0], 0)
 
 
+def gsm_output(answer):
+    return "ALL_DFLASH2_IDS:" + ",".join(map(str, Tokenizer().encode(f"#### {answer}"))) + "\n"
+
+
 class AccuracyTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -123,7 +127,7 @@ class AccuracyTests(unittest.TestCase):
                           "--he-limit", "1", "--out-prefix", str(self.prefix), *args)
 
     def test_measurement_has_no_self_comparison(self):
-        code, log = self.measure([batch(DF, DF)])
+        code, log = self.measure([batch(gsm_output(12), gsm_output(12))])
         self.assertEqual(code, 0, log)
         self.assertIn("MEASUREMENT ONLY", log)
         self.assertNotIn("QUALITY GATE: PASS", log)
@@ -132,10 +136,19 @@ class AccuracyTests(unittest.TestCase):
         self.assertNotIn("exact_seq_vs_ref", summary["REF"])
         self.assertEqual(summary["REF"]["correct"], 1)
 
+    def test_bare_numbers_are_diagnostic_only(self):
+        code, log = self.measure([batch(DF, DF)], "--min-gsm-correct", "1")
+        self.assertEqual(code, 1, log)
+        summary = json.loads(Path(f"{self.prefix}_gsm8k2.json").read_text())["REF"]
+        self.assertEqual(summary["correct"], 0)
+        self.assertIsNone(summary["details"][0]["pred"])
+        self.assertEqual(summary["details"][0]["diagnostic_pred"], "12")
+
     def test_gates_use_unrounded_counts_for_every_configuration(self):
-        perfect = batch(DF, DF.replace("50", "51"))
+        perfect = batch(gsm_output(12), gsm_output(13))
         self.assertEqual(self.measure([perfect], "--min-gsm-correct", "2")[0], 0)
-        code, log = self.measure([perfect, batch(DF, DF)], "--min-gsm-correct", "2", configs="REF,FAST4")
+        code, log = self.measure([perfect, batch(gsm_output(12), gsm_output(12))],
+                                 "--min-gsm-correct", "2", configs="REF,FAST4")
         self.assertEqual(code, 1, log)
         self.assertIn("FAST4: 1/2, minimum 2 => FAIL", log)
         self.assertIn("exact_vs_ref = 1/2", log)
