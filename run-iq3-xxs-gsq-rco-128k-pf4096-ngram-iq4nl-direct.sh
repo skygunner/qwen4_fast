@@ -2,7 +2,6 @@
 set -euo pipefail
 
 cd -- "$(dirname -- "$0")"
-# export QWEN4_API_KEY=sk_example
 models="${QWEN4_MODELS_DIR:-./models}"
 iq="$models/iq3_xxs"
 host="${QWEN4_HOST:-127.0.0.1}"
@@ -28,6 +27,7 @@ exec "$python" "./tools/serve.py" \
         --expert-profile './profiles/expert_profile_q4ep.bin'
         --max-seq 131072
         --kv int8
+        --kv-resident 65536
         --vram-reserve-mb 192
         --pf-chunk 4096
         --prefix-cache-slots 4
