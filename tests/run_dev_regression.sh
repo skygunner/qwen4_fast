@@ -102,6 +102,27 @@ quality_tier() {
   run humaneval he.log "$PY" tools/eval_accuracy.py --suite humaneval --configs IQ --bin "$BIN" \
     --tokenizer "$TOK" --extra-flags "$flags" --out-prefix "$OUT/he" --he-limit 164 \
     --require-gate --min-he-passed "$HE_MIN_PASSED"
+  # Independently verify the saved JSON receipts (coverage + threshold), so the
+  # tier does not rely solely on the evaluator's QUALITY GATE sentinel/exit code.
+  run quality-receipts receipts.log "$PY" -c '
+import json, os, sys
+out, gsm_min, he_min = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+checks = [("gsm_gsm8k200.json", "correct", 200, gsm_min),
+          ("he_humaneval164.json", "passed", 164, he_min)]
+ok = True
+for fn, metric, total, minimum in checks:
+    p = os.path.join(out, fn)
+    if not os.path.isfile(p):
+        print(f"FAIL missing receipt {fn}"); ok = False; continue
+    cfg = json.load(open(p)).get("IQ")
+    if not isinstance(cfg, dict) or cfg.get("total") != total:
+        print(f"FAIL {fn}: expected IQ total={total}"); ok = False; continue
+    score = cfg.get(metric)
+    if not isinstance(score, int) or score < minimum:
+        print(f"FAIL {fn}: IQ {metric}={score} < {minimum}"); ok = False; continue
+    print(f"PASS {fn}: IQ {metric}={score}/{total} >= {minimum}")
+sys.exit(0 if ok else 1)
+' "$OUT" "$GSM_MIN_CORRECT" "$HE_MIN_PASSED"
 }
 
 b4_tier() {

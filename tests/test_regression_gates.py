@@ -41,10 +41,15 @@ def batch(*records):
     return "".join(f"=== PROMPT_IDX {i} (5 tokens) ===\n{record}" for i, record in enumerate(records))
 
 
-NS = "ALL_NOSPEC_IDS:49,50\n"
-DF = "ALL_DFLASH2_IDS:49,50\n"
-HY = "ALL_HYBRID_IDS:49,50\n"
-IQ_HY = "[HYBRID] 2 tokens | 10.0 tok/s\n" + DF
+NS_IDS = "ALL_NOSPEC_IDS:49,50\n"
+DF_IDS = "ALL_DFLASH2_IDS:49,50\n"
+HY_IDS = "ALL_HYBRID_IDS:49,50\n"
+# Real engines always emit a statistics line with a declared token count before
+# the IDs; the integrity gate requires it, so fixtures include it.
+NS = "[NOSPEC] 2 tokens | 10.0 tok/s\n" + NS_IDS
+DF = "[DFLASH2] 2 tokens | 10.0 tok/s\n" + DF_IDS
+HY = "[HYBRID] 2 tokens | 10.0 tok/s\n" + HY_IDS
+IQ_HY = "[HYBRID] 2 tokens | 10.0 tok/s\n" + DF_IDS
 
 
 class ParityTests(unittest.TestCase):
@@ -96,7 +101,8 @@ class ParityTests(unittest.TestCase):
 
     def test_needle_requires_both_exact_parity_and_the_passkey(self):
         ids = ",".join(map(str, Tokenizer().encode("7492813")))
-        good = (NS + DF).replace("49,50", ids)
+        n = len(ids.split(","))
+        good = (NS + DF).replace("49,50", ids).replace("2 tokens", f"{n} tokens")
         code, log = self.check_bench(good, "both", "--needle-len", "64")
         self.assertEqual(code, 0, log)
         self.assertIn("NEEDLE_RESULT: PASS", log)
@@ -105,7 +111,9 @@ class ParityTests(unittest.TestCase):
 
 
 def gsm_output(answer):
-    return "ALL_DFLASH2_IDS:" + ",".join(map(str, Tokenizer().encode(f"#### {answer}"))) + "\n"
+    ids = ",".join(map(str, Tokenizer().encode(f"#### {answer}")))
+    n = len(ids.split(","))
+    return f"[DFLASH2] {n} tokens | 10.0 tok/s\nALL_DFLASH2_IDS:{ids}\n"
 
 
 class AccuracyTests(unittest.TestCase):
@@ -232,7 +240,10 @@ class RegressionScriptTests(unittest.TestCase):
         record_test() {
             if [[ $1 == -c ]]; then "$TEST_PYTHON" "$@"; return; fi
             echo "$*"
-            if [[ $1 == tools/eval_accuracy.py ]]; then echo "$SCORE_RESULT"; fi
+            if [[ $1 == tools/eval_accuracy.py ]]; then
+                echo "$SCORE_RESULT"
+                "$TEST_PYTHON" -c 'import sys,json,os; a=sys.argv[1:]; o=lambda n:a[a.index(n)+1] if n in a else None; s=o("--suite"); p=o("--out-prefix"); g=lambda k:int(os.environ.get(k,"0")); (json.dump({"IQ":{"correct":g("GSM_MIN_CORRECT"),"total":200}},open(p+"_gsm8k200.json","w")) if s=="gsm8k" else json.dump({"IQ":{"passed":g("HE_MIN_PASSED"),"total":164}},open(p+"_humaneval164.json","w")) if s=="humaneval" else None)' "$@"
+            fi
         }
         source "$0" "$1"'''
         return subprocess.run(["bash", "-c", fixture, str(script), name], env=env, text=True,
