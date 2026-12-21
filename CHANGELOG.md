@@ -1,5 +1,18 @@
 # FastCache 更新记录 / Changelog
 
+## 交叉核对整改 · 2026-12-21
+
+两份独立审计交叉核对、剔除误判后批准的整改（`dabd71d`、`848a42a`、`2095628`、`e26da70`）。沿用现有权重与启动参数；IQ 引擎需重新构建。
+
+- **验收可信度**。对拍验证要求每个 arm 的统计行与声明 token 数，裸 token 流不再单独通过；native HumanEval/GSM8K 与 LCB 统一按正常结束计分，截断单独记录；性能收据拒绝"只有 usage、无正文"的流；子进程退出码与输出结构纳入校验；KLD 拒绝自比；冻结语料 manifest 必须覆盖 build 与每个请求。
+- **信任边界**。工具调用拒绝不平衡/嵌套参数标记与无法解析的容器型参数；视频拒绝 ffconcat/HLS 等引用外部文件的 playlist 并在私有目录解码；Content-Length 短读拒帧；图片在解码前按头尺寸拒绝炸弹输入；HF 下载跨域重定向剥离 Authorization；TOML inline 冲突拒绝合并；非回环监听的 daemon 停服/状态校验携带密钥；Q4B 打包原子发布。
+- **内存安全**。mmproj 解析加边界/深度/extent 校验（损坏文件优雅失败而非崩溃）；Blackwell PLE safetensors 逐 shard 校验索引/唯一性/尺寸/文件范围；IQ PLE head 范围用溢出安全算术。
+- **实机验收**。RTX 3080 Ti（sm_86，250 W）：Gate A nospec vs dflash2/hybrid 全 board prompt 0-DIFF，gpu 档六项 PASS，Gate B HumanEval 150/164、GSM8K 189/200（与严格基线一致）。证据见 [benchmarks/audit-crosscheck-20261221/](benchmarks/audit-crosscheck-20261221/SUMMARY.md)。Blackwell sm_120a 的 QSA/jmeans/PLE 运行时验证仍待相应硬件。
+
+详见[交叉核对最终裁定](docs/audit-crosscheck-final-20261221.md)。
+
+**English.** Post cross-check remediation: parity verification now requires per-arm statistics and declared token counts; formal scoring gates on normal completion; usage-only performance receipts, failed child exits, KLD self-comparison and uncovered corpus manifests are rejected. Tool calls reject unbalanced/nested markers and unparseable container args; video playlists referencing external files are rejected; short Content-Length reads and decompression-bomb images are refused; HF cross-origin redirects strip Authorization; TOML inline conflicts are refused; non-loopback daemon identity probes carry the key; Q4B packing publishes atomically. The mmproj parser and Blackwell PLE shard loader are bounds-checked, and the IQ PLE head range uses overflow-safe arithmetic. Verified on RTX 3080 Ti (sm_86): Gate A 0-DIFF, gpu tier PASS, Gate B 150/164 and 189/200. Blackwell sm_120a runtime validation remains pending.
+
 ## Gray M · 2026-12-20 · 预发布
 
 请同时更新 IQ 二进制和同一标签的服务源码。沿用现有权重、tokenizer 和启动参数。保留旧二进制与 Gray L 源码即可回退。预发布包请从 Releases 手动下载，按平台和 cuBLAS 主版本选择，并校验 `SHA256SUMS.txt`。
