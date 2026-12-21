@@ -291,6 +291,12 @@ def resolve_project_dir(raw_name: str, repo_root: Path) -> Path:
     return target
 
 
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python < 3.11
+    tomllib = None
+
+
 class ConfigError(ValueError):
     """A harness configuration cannot be safely merged."""
 
@@ -434,9 +440,22 @@ def _upsert_toml_section(text: str, section_hdr: str, body_lines: List[str]) -> 
             body, count = re.subn(r"(?m)^[ \t]*" + key + r"[ \t]*=.*$", lambda _: line, body, count=1)
             if not count:
                 body = body.rstrip() + "\n" + line + "\n"
-        return text[:match.start(1)] + body + text[match.end():]
-    sep = "\n\n" if text.strip() else ""
-    return text.rstrip() + sep + "# Managed by qwen4_fast\n" + new_block
+        result = text[:match.start(1)] + body + text[match.end():]
+    else:
+        sep = "\n\n" if text.strip() else ""
+        result = text.rstrip() + sep + "# Managed by qwen4_fast\n" + new_block
+    # Refuse to write a merge that yields invalid TOML (e.g. the section already
+    # exists as an inline table, so appending a [section] header duplicates a
+    # key). The caller aborts before touching the user's file.
+    if tomllib is not None:
+        try:
+            tomllib.loads(result)
+        except Exception as exc:
+            raise ConfigError(
+                f"Cannot safely merge {section_hdr} into the existing TOML "
+                f"(it may already be defined as an inline table): {exc}"
+            ) from exc
+    return result
 
 
 def write_harness_config(project_dir: Path, harness: str, base_url: str, ctx_window: int, *, project_only: bool = False) -> List[str]:
@@ -832,7 +851,8 @@ def stop_daemon(*, allow_manual: bool = False, port_override: Optional[int] = No
             print(f"Refusing to stop: recorded daemon is on port {port}, not {port_override}.")
             return False
         port = port_override
-    st, data = probe_qwen4_health(info.get("host") or "127.0.0.1", port)
+    key = str(_load_json(STATE_FILE).get("phone_api_key") or "")
+    st, data = probe_qwen4_health(info.get("host") or "127.0.0.1", port, api_key=key)
     if st == "qwen4_fast":
         try:
             health_pid = int(data.get("pid") or 0)
@@ -921,12 +941,16 @@ def _fmt_uptime(sec: float) -> str:
     return f"{s}s"
 
 
-def probe_qwen4_telemetry(host: str, port: int, timeout: float = 1.5) -> Dict[str, Any]:
+def probe_qwen4_telemetry(host: str, port: int, timeout: float = 1.5, *, api_key: str = "") -> Dict[str, Any]:
     """Fetch live telemetry JSON from http://<host>:<port>/v1/telemetry, or {} if unavailable."""
     check_host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
-    url = f"http://{check_host}:{port}/v1/telemetry"
+    url_host = f"[{check_host}]" if ":" in check_host else check_host
+    url = f"http://{url_host}:{port}/v1/telemetry"
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:
+        req = urllib.request.Request(url)
+        if api_key:
+            req.add_unredirected_header("Authorization", f"Bearer {api_key}")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             if resp.status == 200:
                 data = json.loads(resp.read().decode("utf-8"))
                 return data if isinstance(data, dict) else {}
@@ -958,12 +982,14 @@ def _format_vram_line(telem: Dict[str, Any]) -> str:
 def show_daemon_status(port_override: Optional[int] = None) -> None:
     info = _load_json(SERVER_FILE)
     port = int(port_override or info.get("port") or 8080)
-    st, data = probe_qwen4_health("127.0.0.1", port)
+    host = info.get("host") or "127.0.0.1"
+    key = str(_load_json(STATE_FILE).get("phone_api_key") or "")
+    st, data = probe_qwen4_health(host, port, api_key=key)
     if st != "qwen4_fast":
-        print(f"qwen4_fast server daemon is NOT running (checked port {port}). Start anytime with: qwen4")
+        print(f"qwen4_fast server daemon is NOT running (checked {host}:{port}). Start anytime with: qwen4")
         return
 
-    telem = probe_qwen4_telemetry("127.0.0.1", port)
+    telem = probe_qwen4_telemetry(host, port, api_key=key)
     backend = telem.get("backend") or data.get("backend", "unknown")
     max_seq = telem.get("max_seq") or data.get("max_seq", "?")
     mode = telem.get("mode") or data.get("mode") or "hybrid"

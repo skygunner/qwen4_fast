@@ -218,6 +218,36 @@ def _hf_base() -> str:
     return (os.environ.get("HF_ENDPOINT") or "https://huggingface.co").rstrip("/")
 
 
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Drop Authorization when a redirect crosses to a different origin.
+
+    urllib's default handler copies the Authorization header to the redirect
+    target, which would leak the HF token to a CDN or third-party host. Signed
+    CDN URLs do not need the bearer token, so stripping it on cross-origin
+    redirects is safe and keeps normal downloads working.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        newreq = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if newreq is not None:
+            old = urllib.parse.urlsplit(req.full_url)
+            new = urllib.parse.urlsplit(newurl)
+            if (old.scheme, old.hostname, old.port) != (new.scheme, new.hostname, new.port):
+                newreq.remove_header("Authorization")
+        return newreq
+
+
+_SAFE_OPENER = urllib.request.build_opener(_SafeRedirectHandler)
+# Route the stdlib urlopen through the safe redirect handler so existing
+# callers (and tests that mock urllib.request.urlopen) keep working while
+# cross-origin redirects no longer carry the bearer token.
+urllib.request.install_opener(_SAFE_OPENER)
+
+
+def _urlopen(req, timeout):
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
 def fetch_remote_file_list(repo_id: str, track: str) -> Tuple[str, List[Tuple[str, int, str]]]:
     """Query Hugging Face tree/model API for exact relative paths and byte sizes."""
     if track == "ud_iq4_xs":
@@ -232,7 +262,7 @@ def fetch_remote_file_list(repo_id: str, track: str) -> Tuple[str, List[Tuple[st
     hf_base = _hf_base()
     api_url = f"{hf_base}/api/models/{repo_id}?blobs=true"
     req = urllib.request.Request(api_url, headers=_hf_headers())
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    with _urlopen(req, timeout=30) as resp:
         info = json.loads(resp.read().decode("utf-8"))
     revision = info.get("sha", "")
     if not re.fullmatch("[a-f0-9]{40}", revision):
@@ -367,7 +397,7 @@ def _download_range_chunk(
             hdrs = _hf_headers()
             hdrs["Range"] = f"bytes={cur}-{end}"
             req = urllib.request.Request(url, headers=hdrs)
-            with urllib.request.urlopen(req, timeout=45) as resp:
+            with _urlopen(req, timeout=45) as resp:
                 if resp.status != 206 or not resp.headers.get("Content-Range", "").startswith(f"bytes {cur}-{end}/"):
                     raise RuntimeError("Invalid range response")
                 with open(dest_path, "r+b") as f:
@@ -409,7 +439,7 @@ def _download_single_stream(
             if existing > 0:
                 hdrs["Range"] = f"bytes={existing}-"
             req = urllib.request.Request(url, headers=hdrs)
-            with urllib.request.urlopen(req, timeout=45) as resp:
+            with _urlopen(req, timeout=45) as resp:
                 if resp.status == 206 and resp.headers.get("Content-Range") != f"bytes {existing}-{expected_size-1}/{expected_size}":
                     raise RuntimeError("Invalid resume offset")
                 mode = "ab" if (existing > 0 and resp.status == 206) else "wb"

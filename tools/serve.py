@@ -84,6 +84,7 @@ MMPROJ_PATH: Optional[str] = None  # set from --mmproj; appended to the IQ engin
 VISION_MIN_PIXELS = 8 * 32 * 32
 VISION_MAX_PIXELS = 4096 * 32 * 32
 VISION_ENGINE_MAX_PIXELS = 1024 * 1024  # engine buffer cap for the vision tower
+VISION_IMAGE_MAX_INPUT_PIXELS = 64 * 1024 * 1024  # reject decompression-bomb inputs before full-res decode
 
 
 def _smart_resize(w: int, h: int, max_pix: Optional[int] = None):
@@ -118,15 +119,25 @@ VIDEO_DECODE_TIMEOUT = 60  # seconds; covers the whole ffmpeg read, not just pro
 
 
 def _decode_video_frames(b64str: str, max_pix: int, max_frames: int):
-    """Decode a video to raw RGB frames at 2 fps via ffmpeg. Returns (w, h, [frames])."""
+    """Decode a self-contained uploaded video to raw RGB frames at 2 fps.
+
+    Returns (w, h, [frames], fps) or None. Playlist containers (ffconcat/HLS)
+    are rejected: they can reference other server-local files, and ffmpeg's
+    concat demuxer would read them. The upload is also placed in a private
+    empty directory so relative references cannot resolve and absolute ones
+    are blocked by the concat safe-mode default.
+    """
     import base64
     import os
     import subprocess
     import tempfile
     raw = base64.b64decode(b64str)
-    fd, path = tempfile.mkstemp(suffix=".bin")
-    try:
-        with os.fdopen(fd, "wb") as f:
+    head = raw[:64].lstrip()
+    if head.startswith(b"ffconcat") or head.startswith(b"#EXTM3U") or head.startswith(b"#EXT-X-"):
+        return None
+    with tempfile.TemporaryDirectory(prefix="q4vid_") as work:
+        path = os.path.join(work, "upload.bin")
+        with open(path, "wb") as f:
             f.write(raw)
         del raw
         pr = subprocess.run(
@@ -174,8 +185,6 @@ def _decode_video_frames(b64str: str, max_pix: int, max_frames: int):
         if not frames:
             return None
         return vw, vh, frames, fps_eff
-    finally:
-        os.unlink(path)
 
 
 def _decode_image_to_768_rgb(b64str: str):
@@ -194,6 +203,11 @@ def _decode_image_to_768_rgb(b64str: str):
     try:
         raw = base64.b64decode(b64str)
         im = Image.open(io.BytesIO(raw))
+        # Reject oversized inputs from the header dimensions BEFORE decoding to
+        # RGB: a small compressed file can expand to hundreds of MiB of pixels.
+        iw, ih = im.size
+        if iw <= 0 or ih <= 0 or iw * ih > VISION_IMAGE_MAX_INPUT_PIXELS:
+            raise ValueError(f"image dimensions too large: {iw}x{ih}")
         im = im.convert("RGB")
         w, h = im.size
         wb, hb = _smart_resize(w, h)
@@ -807,6 +821,7 @@ def coerce_param_value(raw_val: str, schema: Optional[Dict[str, Any]]) -> Any:
             return True
         if stripped.lower() == "false":
             return False
+        raise ValueError("non-boolean tool argument")
     if ptype == "integer":
         try:
             return int(stripped)
@@ -824,6 +839,8 @@ def coerce_param_value(raw_val: str, schema: Optional[Dict[str, Any]]) -> Any:
             if not math.isfinite(number):
                 raise ValueError("non-finite tool argument")
             return number
+        if ptype in ("object", "array"):
+            raise ValueError("unparseable container tool argument")
         return val
     if ptype is None and isinstance(parsed, (dict, list, bool, int, float)):
         return parsed
@@ -831,6 +848,8 @@ def coerce_param_value(raw_val: str, schema: Optional[Dict[str, Any]]) -> Any:
         return parsed
     if (ptype == "array" and isinstance(parsed, list)) or (ptype == "object" and isinstance(parsed, dict)):
         return parsed
+    if ptype in ("object", "array"):
+        raise ValueError("tool argument does not match declared container type")
     return val
 
 
@@ -856,6 +875,11 @@ def parse_qwen4_tool_call(body: str, tools: Optional[List[Dict[str, Any]]] = Non
     if m_fn:
         fn_name = m_fn.group(1).strip()
         fn_body = m_fn.group(2)
+        # Reject unbalanced parameter markers (e.g. a nested <parameter=...
+        # with a single closing tag): malformed model output must stay raw
+        # text, not become a structured call with a garbage value.
+        if fn_body.count('<parameter=') != fn_body.count('</parameter>'):
+            return None
         fn_props = prop_schemas.get(fn_name, {})
         args: Dict[str, Any] = {}
         pos = 0
@@ -3078,6 +3102,16 @@ def make_handler(ctx: ServerContext):
             except ValueError:
                 return None
 
+        def _read_exactly(self, n: int) -> bytes:
+            """Read exactly n body bytes. A short read (peer EOF mid-frame) is
+            an incomplete request, not a valid smaller body; reject it so a
+            truncated frame cannot be parsed as a complete JSON request."""
+            buf = self.rfile.read(n)
+            if len(buf) != n:
+                self.close_connection = True
+                raise ValueError("incomplete request body")
+            return buf
+
         def _framing_reject(self, message: str) -> bool:
             """Reject (and close) a request whose body framing we do not
             decode: any Transfer-Encoding, or an invalid/duplicate/
@@ -3126,7 +3160,7 @@ def make_handler(ctx: ServerContext):
                 if clen < 0 or clen > SHOW_MAX_BODY_BYTES:
                     self.close_connection = True
                     raise ValueError("body too large")
-                body = json.loads(self.rfile.read(clen).decode("utf-8"))
+                body = json.loads(self._read_exactly(clen).decode("utf-8"))
                 if not isinstance(body, dict):
                     raise ValueError("body must be a JSON object")
                 name = body.get("model", body.get("name"))
@@ -3268,7 +3302,7 @@ def make_handler(ctx: ServerContext):
                 self._send_json(413, {"error": {"message": "Request body too large", "type": "invalid_request_error"}})
                 return
             try:
-                raw_body = self.rfile.read(clen)
+                raw_body = self._read_exactly(clen)
                 body = json.loads(raw_body.decode("utf-8"))
             except Exception as e:
                 self._send_json(400, {"error": {"message": f"Invalid JSON body: {e}", "type": "invalid_request_error"}})
@@ -3496,7 +3530,7 @@ def make_handler(ctx: ServerContext):
                     self.close_connection = True
                     self._send_json(413, {"error": {"message": "Request body too large", "type": "invalid_request_error"}})
                     return
-                body = json.loads(self.rfile.read(clen).decode("utf-8") or "{}")
+                body = json.loads(self._read_exactly(clen).decode("utf-8") or "{}")
                 if not isinstance(body, dict):
                     raise ValueError("body must be a JSON object")
             except Exception as e:
