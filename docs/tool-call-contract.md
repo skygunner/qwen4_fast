@@ -41,9 +41,13 @@
 
 同一调用中重复的参数名、重复的 JSON 键和非有限数值按解析失败处理。已声明函数也必须通过这些检查。调用方应保留回填的原文和终止原因，不应从回填文本中重新执行工具。
 
+### 2026-12-21 交叉核对整改
+
+参数标记不平衡或嵌套（如一个 `<parameter=` 开标记缺少对应闭合）按解析失败处理；声明为 object/array/boolean 的参数值无法解析成对应类型时同样回填原文，不再把残缺 JSON 当字符串塞给容器型参数。视频输入拒绝 ffconcat/HLS 等引用外部文件的 playlist（详见 serve 多模态边界）。这些只收紧"解析失败"的判定，不改变上表的透传与计数语义。
+
 ### 2026-12-19
 
-- 初版：六路径门控 + 回填 + 计数 + warn；`tests/test_serve_tool_call_contract.py`（18 项）。
+- 初版：六路径门控 + 回填 + 计数 + warn；`tests/test_serve_tool_call_contract.py`（现 29 项）。
 - 两阶段统计修正（同批）：loop-guard 提前 break 的 phase 收不到 `done` 事件、没有 stats，其 token 计入 `completion_tokens` 但**退出速率分母**（此前 5792 个未计时 token 摊到 548 token 的 phase 2 时间上，读出 decode 4517 tok/s、accept 1.30x——ram.sh 异常 B）；缺 stats 打 `[warn] phase_stats_missing`。
 - `think_budget_hit` 标签澄清：含义是"是否插入了强制闭合"（budget 上限或 loop guard），不代表模型超支；新增 `phase1_hit_max_new` 标记 phase 1 是否生成到上限。
 

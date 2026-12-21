@@ -11,9 +11,9 @@
 
 ## 口径
 
-- “每项提交都回归” = 分组清单逐条登记（文末附录 92 条）+ 在最终集成树
-  (`dev@936142f`) 上跑完整矩阵验证叠加无副作用。不做逐提交各编译一轮
-  （92 轮 GPU 长跑成本不可接受，也无逐轮独立基线）。
+- “每项提交都回归” = 分组清单逐条登记（文末附录为 2026-12-18 的 92 条历史快照）+ 在最终集成树
+  (`dev@10c9834`) 上跑完整矩阵验证叠加无副作用。不做逐提交各编译一轮
+  （逐轮 GPU 长跑成本不可接受，也无逐轮独立基线）。Gray M 与 2026-12-21 交叉核对整改的后续提交见 CHANGELOG 与审计报告。
 - 纯文档/研究记录类提交不产生运行行为，靠其引用的数字验收，不跑引擎。
 
 ## 分组与对应验证
@@ -25,8 +25,8 @@
 | C | 视觉/多模态 | `bf0c297` 视觉塔，`2fe87d4` 合入上游 #21，`c4edb14` CPU AVX2，`1565d31` 位置嵌入边界 | CLIP 编码 + IMROPE 4D 位置 + 视频帧；视觉前缀精确复用 | `tests/check_iq_vision_rope.py`，`tests/check_vision_cache.py`（起临时 serve），单测 `test_serve_image.py` / `test_video_decode.py` | post-image A/B 全 MATCH；跨帧/图像/位置变更计数正确 |
 | D | PLE 直读与画像 | `69f1929` 单块重叠，`36a7f7f` 524288 行上限，`4b3096b` 缓存命中重叠 | Direct PLE 与 embed/L0 重叠；`--ple-io` 默认/诊断门控 | `tests/check_ple_defaults.py`，`tests/check_ple_profile.py`（自建双日志比对） | 8 case 参数规格（262144/on 等）+ RAM/direct 行 ID 哈希一致 |
 | E | 跨分块一致性 (P0-A) | `bd5abcd` 4096 行投影，`b71f049` 小尾巴，`8b123c0` 窗口分裂，`210d9bb` 草稿边界解耦，`41e7aaf` 验收，`142fe50` P0-A.5 精确化，`cf9d2a8` MoE tile，`dea8f4e` 性能组 | 固定 PF 时的批次形状、草稿提交行数、投影累加与缓存设置解耦 | `tests/check_prefill_parity.py`，`tests/check_iq_draft_cache.py`（需 `--instrument` 诊断二进制），Gate A | PF4096/PF8192 11 对逐流一致；草稿 K/V 缓存无关；Gate A 256/256 exact |
-| F | 服务安全与审计修复 | `aa23773` 请求边界，`e3ed583` 输入校验，`ac9aa3b` 本地 API/下载校验，`ef1935e` CI 编译加固 | loopback+Host 双鉴权、`hmac.compare_digest`、原子配置写、停服身份校验 | `tests/test_serve_auth.py` 等 191 单测全集；`bash -n`；栈检查 | 191 单测 OK；IQ 非零栈 0、Blackwell 27=基线 |
-| G | 服务协议与生成 | `f13ad47` 连接关闭，`8f53956` 可见停，`6a0fd8d` Responses 诊断，`077defa` KV 透传，`936142f` 模式修复 | HTTP 分帧、停字符串、Responses 顺序、采样惩罚（GEN_SP/GEN_D） | 单测 `test_serve_*` 系列（25 文件）；`tools/eval_longctx.py` | 单测 OK；Gate A Needle PASS |
+| F | 服务安全与审计修复 | `aa23773` 请求边界，`e3ed583` 输入校验，`ac9aa3b` 本地 API/下载校验，`ef1935e` CI 编译加固 | loopback+Host 双鉴权、`hmac.compare_digest`、原子配置写、停服身份校验 | `tests/test_serve_auth.py` 等 435 单测全集（2 跳过）；`bash -n`；栈检查 | 435 单测 OK（2 跳过）；IQ 非零栈 0、Blackwell 27=基线 |
+| G | 服务协议与生成 | `f13ad47` 连接关闭，`8f53956` 可见停，`6a0fd8d` Responses 诊断，`077defa` KV 透传，`936142f` 模式修复 | HTTP 分帧、停字符串、Responses 顺序、采样惩罚（GEN_SP/GEN_D） | 单测 `test_serve_*` 系列（22 文件）；`tools/eval_longctx.py` | 单测 OK；Gate A Needle PASS |
 | H | CI/安装/发布 | `fa0a467` 更新校验，`ef1935e` CI 加固，`55d7e67` 发布文档 | fork 更新只吃已校验的稳定二进制；Actions 钉 SHA | `bash -n install.sh deploy.sh`；`tests/test_scaffold_update.py` | 脚本语法通过、更新校验单测通过 |
 | I | Live GGUF 直载 | `6714820` `--model auto`，`25b0950` `--iq-model`，`0f2f8fc` f16 次正规数 | 直接读取 GGUF trunk、q4iq 表校验加固 | `tests/test_gguf_trunk.cpp`（需编译运行）+ Gate A（用 q4iq 路径） | 校验逻辑被单测覆盖；非法表拒绝 |
 | J | 文档与研究记录 | `1293ae1`/`39a37ba` P0-B.5，`7e6213f` P0-A.5 文档，`237aeb1` 部署文档 | 无运行行为 | `benchmarks/iq-p0b5/reference_projection.py --self-test`（需 numpy 的 venv） | 自测 PASS 行 |
@@ -38,6 +38,12 @@
 - 评测前核对服务实际加载的模型、精度和上下文。流式协议异常要单独记录，不能把断流或错误事件算作模型完成。
 - 评分规则变化后，先用相同评分器复测基线，再选择质量阈值。历史成绩仅作历史记录。
 - 分阶段惩罚计数的 CPU 协议测试见 [test_sample_history.py](test_sample_history.py)。配套 CUDA 引擎需另做整模型验证，包括自然跨预算回答、强制闭合、前缀增量重试、固定 seed、非零输出惩罚和无惩罚对照。先完成贪心对拍及质量门禁，再发布。
+
+## 2026-12-21 交叉核对整改
+
+两份独立审计交叉核对后批准的整改（提交 `dabd71d` 验收可信度、`848a42a` 信任边界、`2095628` C++ 内存安全、`e26da70` IQ PLE 溢出安全算术）。新增回归：`tests/test_audit_acceptance.py`、`tests/test_audit_trust_boundaries.py`、`tests/test_pack_weights_atomic.py`、`tests/test_vision_mmproj_parse.py`（后者用 g++ + ASan/UBSan 编译抽取的 mmproj 解析器）。当前 CPU 全集 435 项（2 跳过）。
+
+RTX 3080 Ti（sm_86，250 W）实机验收，证据见 `benchmarks/audit-crosscheck-20261221/`：Gate A nospec vs dflash2/hybrid 全 board prompt 0-DIFF；gpu 档六项 PASS；Gate B HumanEval 150/164、GSM8K 189/200（与严格基线一致）。Blackwell sm_120a 的 QSA/jmeans/PLE 运行时验证仍待相应硬件。
 
 ## 一键运行
 
