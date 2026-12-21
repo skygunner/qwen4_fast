@@ -26,3 +26,10 @@ models_hf/
 web/node_modules/
 web/dist/
 web/.vercel/
+# local build artifacts / scratch (never commit binaries or intermediates)
+*.bak
+*.audit
+qwen4_fast_iq_b4
+.temp/
+audit_scratch/
+benchmarks/*/gpu/kvres/
