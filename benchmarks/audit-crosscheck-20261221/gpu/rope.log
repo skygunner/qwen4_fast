@@ -1,0 +1,148 @@
+version: unknown
+HybridPrefixCache initialized: 4 slots x 73.0 MiB = 291.8 MiB pinned RAM
+[vision] cpu weights built (20 threads available, packed avx2)
+[vision] mmproj loaded on CPU (27 blocks)
+GPU: NVIDIA GeForce RTX 3080 Ti (sm_86, 80 SMs, 11.65 GiB VRAM)
+  embed_tokens (0.95 GiB) -> zero-copy UVA pinned RAM (saves VRAM!)
+Loaded dense weights (0.20 GiB raw + 1.68 GiB s8tc_packed + compact DF2-Q4 LM) in 1.82s
+Loaded DFlash2 drafter (159.0 MiB VRAM + 0-VRAM UVA codebooks)
+Loaded PLE IQ4_NL table (10.73 GiB) into zero-copy UVA RAM in 6.35s
+--kv-resident ON: 16384 slots/layer (65536 tokens/layer, 68.0 MB/layer VRAM), host KV pools 0.66 GiB pinned, page=4352B (adapted from OrpheusFei #11 e80d1dc, INT8 only)
+  Estimated KV VRAM savings vs native INT8 incl. staging and metadata: -71.75 MiB
+  WARNING: no VRAM saved. Reduce --kv-resident or set it to 0 to disable streaming.
+Experts resident: 6579/10240 (64.2% VRAM = 7.21 GiB, Hybrid-CPU+DMA RAM = 11.28 GiB, profile=yes, AVX2+AdaptCache) loaded in 9.87s
+Wave 9 Hybrid Offload ON: 10 CPU threads (AVX2+FMA exact-INT8) + 6579-slot Adaptive VRAM Cache + 2x32 DMA Prefill Staging
+Ready! max_seq=65536 (INT8 KV, QSA-Top2048 INT8-TC) | VRAM used: 11.30 / 11.65 GiB (0.35 GiB free)
+CUDA Graphs captured (T=1..8 dense+sparse, pf_chunk=4096, commit[1..8], DFlash2+Verify mega, df_vocab=98304, Lattice-DDTree ON)!
+CAPS cancel_sigusr1 delta_prompt sample_penalties
+READY
+T 2
+T 17931,703,25
+T 22313
+T 24934,11,16999
+T 33565,11,321,18139
+T 271
+T 550,8169
+T 22313,24934,321
+T 2743,3212,1633,8448,32001
+T 639,271,53670,703,27572
+T 8027,23122
+T 1083,1330,13375
+T 9209,1146,92048
+T 25,271,16,13
+T 2972,50849,24934
+T 332,1892,29593
+T 348,14202
+[prefix-cache] reused=0 prefilled=56 reason=miss-text vis_matched=0
+DONE 48 745.4 199.4 2.938 reused=0 prefilled=56 prefill_ms=75.1 decode_ms=235.7
+ERR prefix_mismatch
+[vision] cpu encode 24x24 patches: 1.30 s (20 threads)
+[vis] prefill groups=1 cells=144 pads_in_ids=144 ids=148
+T 19
+T 20
+[prefix-cache] reused=0 prefilled=148 reason=miss-vis vis_matched=0
+[visten] encode=1.30s cache_hit=0 cache_miss=1
+DONE 2 574.4 49.2 1.000 reused=0 prefilled=148 prefill_ms=257.7 decode_ms=20.3
+ERR bad_request
+T 2
+T 17931,703,25
+T 22313
+T 24934,11,16999
+T 33565,11,321,18139
+T 271
+T 550,8169
+T 22313,24934,321
+T 2743,3212,1633,8448,32001
+T 639,271,53670,703,27572
+T 8027,23122
+T 1083,1330,13375
+T 9209,1146,92048
+T 25,271,16,13
+T 2972,50849,24934
+T 332,1892,29593
+T 348,14202
+[prefix-cache] reused=0 prefilled=56 reason=miss-text vis_matched=0
+DONE 48 1108.8 287.4 2.938 reused=0 prefilled=56 prefill_ms=50.5 decode_ms=163.5
+T 2
+T 17931,703,25
+T 22313
+T 24934,11,16999
+T 33565,11,321,18139
+T 271
+T 550,8169
+T 22313,24934,321
+T 2743,3212,1633,8448,32001
+T 639,271,53670,703,27572
+T 8027,23122
+T 1083,1330,13375
+T 9209,1146,92048
+T 25,271,16,13
+T 2972,50849,24934
+T 332,1892,29593
+T 348,14202
+[prefix-cache] reused=0 prefilled=56 reason=miss-text vis_matched=0
+DONE 48 1094.9 306.8 2.938 reused=0 prefilled=56 prefill_ms=51.1 decode_ms=153.2
+T 2
+T 220
+T 16,13,417,58201,13317
+T 56692
+T 271,760
+T 9584,369
+T 303,2972,63,8251,13864
+T 1098,13864,416,62,15
+T 19,17,6971,63,332,27718
+T 33509,18810,15
+T 19,17,57208,271,11179
+T 975,4536
+T 12083
+T 3514,29015,279
+T 22778,4202
+T 494,1510
+T 701,1385
+[prefix-cache] reused=0 prefilled=10004 reason=miss-text vis_matched=0
+DONE 48 4512.1 208.6 3.125 reused=0 prefilled=10004 prefill_ms=2217.2 decode_ms=225.3
+[vision] cpu encode 24x24 patches: 1.22 s (20 threads)
+[vis] prefill groups=1 cells=144 pads_in_ids=144 ids=148
+T 57
+T 15
+[prefix-cache] reused=0 prefilled=148 reason=miss-vis vis_matched=0
+[visten] encode=1.22s cache_hit=0 cache_miss=1
+DONE 2 1620.8 55.0 1.000 reused=0 prefilled=148 prefill_ms=91.3 decode_ms=18.2
+T 2
+T 220
+T 16,13,417,58201,13317
+T 56692
+T 271,760
+T 9584,369
+T 303,2972,63,8251,13864
+T 1098,13864,416,62,15
+T 19,17,6971,63,332,27718
+T 33509,18810,15
+T 19,17,57208,271,11179
+T 975,4536
+T 12083
+T 3514,29015,279
+T 22778,4202
+T 494,1510
+T 701,1385
+[prefix-cache] reused=0 prefilled=10004 reason=miss-text vis_matched=0
+DONE 48 4530.1 258.9 3.125 reused=0 prefilled=10004 prefill_ms=2208.3 decode_ms=181.6
+T 2
+T 220
+T 16,13,417,58201,13317
+T 56692
+T 271,760
+T 9584,369
+T 303,2972,63,8251,13864
+T 1098,13864,416,62,15
+T 19,17,6971,63,332,27718
+T 33509,18810,15
+T 19,17,57208,271,11179
+T 975,4536
+T 12083
+T 3514,29015,279
+T 22778,4202
+T 494,1510
+T 701,1385
+[prefix-cache] reused=8192 prefilled=1812 reason=hit vis_matched=0
+DONE 48 4072.3 273.8 3.125 reused=8192 prefilled=1812 prefill_ms=445.0 decode_ms=171.7

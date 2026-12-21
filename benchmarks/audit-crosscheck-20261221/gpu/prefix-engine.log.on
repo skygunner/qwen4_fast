@@ -1,0 +1,170 @@
+version: unknown
+HybridPrefixCache initialized: 4 slots x 73.0 MiB = 291.8 MiB pinned RAM
+[vision] cpu weights built (20 threads available, packed avx2)
+[vision] mmproj loaded on CPU (27 blocks)
+GPU: NVIDIA GeForce RTX 3080 Ti (sm_86, 80 SMs, 11.65 GiB VRAM)
+  embed_tokens (0.95 GiB) -> zero-copy UVA pinned RAM (saves VRAM!)
+Loaded dense weights (0.20 GiB raw + 1.68 GiB s8tc_packed + compact DF2-Q4 LM) in 1.82s
+Loaded DFlash2 drafter (159.0 MiB VRAM + 0-VRAM UVA codebooks)
+Loaded PLE IQ4_NL table (10.73 GiB) into zero-copy UVA RAM in 5.85s
+--kv-resident ON: 16384 slots/layer (65536 tokens/layer, 68.0 MB/layer VRAM), host KV pools 0.66 GiB pinned, page=4352B (adapted from OrpheusFei #11 e80d1dc, INT8 only)
+  Estimated KV VRAM savings vs native INT8 incl. staging and metadata: -71.75 MiB
+  WARNING: no VRAM saved. Reduce --kv-resident or set it to 0 to disable streaming.
+Experts resident: 5995/10240 (58.5% VRAM = 6.57 GiB, Hybrid-CPU+DMA RAM = 11.28 GiB, profile=yes, AVX2+AdaptCache) loaded in 9.24s
+Wave 9 Hybrid Offload ON: 10 CPU threads (AVX2+FMA exact-INT8) + 5995-slot Adaptive VRAM Cache + 2x32 DMA Prefill Staging
+Ready! max_seq=65536 (INT8 KV, QSA-Top2048 INT8-TC) | VRAM used: 11.30 / 11.65 GiB (0.35 GiB free)
+CUDA Graphs captured (T=1..8 dense+sparse, pf_chunk=8192, commit[1..8], DFlash2+Verify mega, df_vocab=98304, Lattice-DDTree ON)!
+CAPS cancel_sigusr1 delta_prompt sample_penalties
+READY
+T 366
+T 4056
+T 946
+T 12
+T 16
+T 15,15
+T 15,15,15
+T 15,15,15,15
+T 15,15
+[prefix-cache] reused=0 prefilled=16292 reason=miss-text vis_matched=0
+DONE 16 4611.9 134.0 2.375 reused=0 prefilled=16292 prefill_ms=3532.6 decode_ms=112.0
+[vision] cpu encode 24x24 patches: 1.24 s (20 threads)
+[vis] prefill groups=1 cells=144 pads_in_ids=144 ids=16436
+T 82
+T 14
+T 16
+T 15,15
+T 15,15,15,15
+T 15,15,15,15,15,15
+T 15
+[prefix-cache] reused=8192 prefilled=8244 reason=hit vis_matched=0
+[visten] encode=1.24s cache_hit=0 cache_miss=1
+DONE 16 4485.7 228.4 3.667 reused=8192 prefilled=8244 prefill_ms=1837.9 decode_ms=65.7
+[vis] prefill groups=1 cells=144 pads_in_ids=144 ids=16436
+T 82
+T 14
+T 16
+T 15,15
+T 15,15,15,15
+T 15,15,15,15,15,15
+T 15
+[prefix-cache] reused=16384 prefilled=52 reason=hit vis_matched=1
+[visten] encode=0.00s cache_hit=1 cache_miss=0
+DONE 16 1085.7 265.8 3.667 reused=16384 prefilled=52 prefill_ms=47.9 decode_ms=56.4
+[vision] cpu encode 24x24 patches: 1.19 s (20 threads)
+[vis] prefill groups=1 cells=144 pads_in_ids=144 ids=16436
+T 82
+T 13
+T 198,510
+T 82
+T 29,198,198
+T 71093
+T 271
+T 550
+T 2793
+T 25
+T 2212
+T 14905
+T 45624
+[prefix-cache] reused=8192 prefilled=8244 reason=hit vis_matched=0
+[visten] encode=1.19s cache_hit=0 cache_miss=1
+DONE 16 4494.0 113.3 1.250 reused=8192 prefilled=8244 prefill_ms=1834.5 decode_ms=132.4
+[vision] cpu encode 24x24 patches: 1.17 s (20 threads)
+[vis] prefill groups=1 cells=144 pads_in_ids=144 ids=16436
+T 82
+T 14
+T 26
+T 62
+T 220
+T 17
+T 15,15
+T 15,15,15,15
+T 15,15,15,15
+[prefix-cache] reused=8192 prefilled=8244 reason=hit vis_matched=0
+[visten] encode=1.17s cache_hit=0 cache_miss=1
+DONE 16 4497.4 193.7 1.875 reused=8192 prefilled=8244 prefill_ms=1833.1 decode_ms=77.4
+[vision] cpu encode 24x24 patches: 1.26 s (20 threads)
+[vis] prefill groups=1 cells=144 pads_in_ids=144 ids=16436
+T 82
+T 14
+T 26
+T 62
+T 220
+T 16
+T 15,15
+T 15,15,15,15
+T 15,15,15,15
+[prefix-cache] reused=8192 prefilled=8244 reason=hit vis_matched=0
+[visten] encode=1.26s cache_hit=0 cache_miss=1
+DONE 16 4493.7 197.7 1.875 reused=8192 prefilled=8244 prefill_ms=1834.6 decode_ms=75.9
+[vis] prefill groups=1 cells=144 pads_in_ids=144 ids=16436
+T 366
+T 4056
+T 946
+T 12
+T 16
+T 15,15
+T 15,15,15
+T 15,15,15,15
+T 15,15
+[prefix-cache] reused=8192 prefilled=8244 reason=hit vis_matched=0
+[visten] encode=0.00s cache_hit=1 cache_miss=0
+DONE 16 4468.5 195.7 2.375 reused=8192 prefilled=8244 prefill_ms=1844.9 decode_ms=76.7
+T 366
+T 4056
+T 946
+T 12
+T 16
+T 15,15
+T 15,15,15
+T 15,15,15,15
+T 15,15
+[prefix-cache] reused=8192 prefilled=8100 reason=hit vis_matched=0
+DONE 16 4589.2 188.3 2.375 reused=8192 prefilled=8100 prefill_ms=1765.0 decode_ms=79.7
+[vis] prefill groups=1 cells=144 pads_in_ids=144 ids=16436
+T 82
+T 14
+T 16
+T 15,15
+T 15,15,15,15
+T 15,15,15,15,15,15
+T 15
+[prefix-cache] reused=8192 prefilled=8244 reason=hit vis_matched=0
+[visten] encode=0.00s cache_hit=1 cache_miss=0
+DONE 16 4526.2 261.4 3.667 reused=8192 prefilled=8244 prefill_ms=1821.4 decode_ms=57.4
+[vis] prefill groups=1 cells=144 pads_in_ids=144 ids=16436
+T 13
+T 66
+T 2930
+T 13
+T 15
+T 15,15,15
+T 15,15,15,15
+T 15,15,15,15
+[prefix-cache] reused=0 prefilled=16436 reason=miss-vis vis_matched=0
+[visten] encode=0.00s cache_hit=1 cache_miss=0
+DONE 16 4652.1 214.1 2.143 reused=0 prefilled=16436 prefill_ms=3533.0 decode_ms=70.1
+[vis] prefill groups=1 cells=144 pads_in_ids=144 ids=16436
+T 13
+T 66
+T 2930
+T 13
+T 15
+T 15,15,15
+T 15,15,15,15
+T 15,15,15,15
+[prefix-cache] reused=16384 prefilled=52 reason=hit vis_matched=1
+[visten] encode=0.00s cache_hit=1 cache_miss=0
+DONE 16 1110.1 234.8 2.143 reused=16384 prefilled=52 prefill_ms=46.8 decode_ms=63.9
+[vis] prefill groups=1 cells=144 pads_in_ids=144 ids=16436
+T 13
+T 66
+T 2930
+T 1932
+T 13
+T 15
+T 15,15,15
+T 15,15,15,15
+T 15,15,15
+[prefix-cache] reused=0 prefilled=16436 reason=miss-vis vis_matched=0
+[visten] encode=0.00s cache_hit=1 cache_miss=0
+DONE 16 4629.8 189.3 2.000 reused=0 prefilled=16436 prefill_ms=3550.1 decode_ms=79.3
