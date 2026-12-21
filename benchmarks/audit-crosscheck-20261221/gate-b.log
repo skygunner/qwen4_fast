@@ -1,0 +1,9 @@
+Tokenizer loaded. Stop IDs: [248044, 248046]
+
+[HumanEval-164] Running IQ (--model ./models/iq3_xxs/qwen4_iq.q4iq --ple-gguf ./models/iq3_xxs/Qwen4-35B-A3B-ngram-IQ4_NL.gguf --dflash ./models/iq3_xxs/dflash2_q4.q4iq --expert-profile ./profiles/expert_profile_q4ep.bin --max-seq 8192 --kv int8) ...
+  => IQ: pass@1 = 150/164 (91.46%) | exact_vs_ref = N/A | avg_tps = 573.1 tok/s (avg_accept=7.155, wall=84.1s)
+
+[GSM8K-200] Running IQ (--model ./models/iq3_xxs/qwen4_iq.q4iq --ple-gguf ./models/iq3_xxs/Qwen4-35B-A3B-ngram-IQ4_NL.gguf --dflash ./models/iq3_xxs/dflash2_q4.q4iq --expert-profile ./profiles/expert_profile_q4ep.bin --max-seq 8192 --kv int8) ...
+  => IQ: accuracy = 189/200 (94.50%) | exact_vs_ref = N/A | avg_tps = 505.7 tok/s (avg_accept=5.779, wall=86.5s)
+MEASUREMENT ONLY: no quality thresholds supplied
+GATEB_EXIT=0

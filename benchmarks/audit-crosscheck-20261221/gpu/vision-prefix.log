@@ -1,0 +1,13 @@
+text-only long: reused=0 expected=0 prefilled=16292 expected=16292 tokens=MATCH [366, 4056, 946, 12, 16, 15, 15, 15] vs [366, 4056, 946, 12, 16, 15, 15, 15]
+red first: reused=8192 expected=8192 prefilled=8244 expected=8244 tokens=MATCH [82, 14, 16, 15, 15, 15, 15, 15] vs [82, 14, 16, 15, 15, 15, 15, 15]
+red repeat: reused=16384 expected=16384 prefilled=52 expected=52 tokens=MATCH [82, 14, 16, 15, 15, 15, 15, 15] vs [82, 14, 16, 15, 15, 15, 15, 15]
+blue switch: reused=8192 expected=8192 prefilled=8244 expected=8244 tokens=MATCH [82, 13, 198, 510, 82, 29, 198, 198] vs [82, 13, 198, 510, 82, 29, 198, 198]
+video red/blue: reused=8192 expected=8192 prefilled=8244 expected=8244 tokens=MATCH [82, 14, 26, 62, 220, 17, 15, 15] vs [82, 14, 26, 62, 220, 17, 15, 15]
+video 2nd frame changed: reused=8192 expected=8192 prefilled=8244 expected=8244 tokens=MATCH [82, 14, 26, 62, 220, 16, 15, 15] vs [82, 14, 26, 62, 220, 16, 15, 15]
+same pads, p0 changed: reused=8192 expected=8192 prefilled=8244 expected=8244 tokens=MATCH [366, 4056, 946, 12, 16, 15, 15, 15] vs [366, 4056, 946, 12, 16, 15, 15, 15]
+image removed (text-only): reused=8192 expected=8192 prefilled=8100 expected=8100 tokens=MATCH [366, 4056, 946, 12, 16, 15, 15, 15] vs [366, 4056, 946, 12, 16, 15, 15, 15]
+red after text-only: reused=8192 expected=8192 prefilled=8244 expected=8244 tokens=MATCH [82, 14, 16, 15, 15, 15, 15, 15] vs [82, 14, 16, 15, 15, 15, 15, 15]
+span red first (pre=floor 0): reused=0 expected=0 prefilled=16436 expected=16436 tokens=MATCH [13, 66, 2930, 13, 15, 15, 15, 15] vs [13, 66, 2930, 13, 15, 15, 15, 15]
+span red repeat: reused=16384 expected=16384 prefilled=52 expected=52 tokens=MATCH [13, 66, 2930, 13, 15, 15, 15, 15] vs [13, 66, 2930, 13, 15, 15, 15, 15]
+span blue switch: reused=0 expected=0 prefilled=16436 expected=16436 tokens=MATCH [13, 66, 2930, 1932, 13, 15, 15, 15] vs [13, 66, 2930, 1932, 13, 15, 15, 15]
+PASS

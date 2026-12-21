@@ -1,0 +1,2 @@
+=== HumanEval-164 Summary (max_new=512, greedy) ===
+  IQ          : pass@1=150/164 (91.46%) | exact_vs_ref=N/A     | avg_tps= 573.1 | avg_accept=7.155 | wall=84.1s

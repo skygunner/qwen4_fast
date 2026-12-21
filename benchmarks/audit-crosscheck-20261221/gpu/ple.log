@@ -1,0 +1,9 @@
+PASS ['implicit RAM']: None, 9 matching streams
+PASS ['--ple-io', 'ram', '--no-ple-prefetch', '--ple-direct-cache', '0']: None, 9 matching streams
+PASS ['--ple-io', 'direct']: (262144, 'on'), 9 matching streams
+PASS ['--debug=true', '--ple-prefetch', '--ple-direct-cache', '262144', '--ple-io', 'direct']: (262144, 'on'), 9 matching streams
+PASS ['--debug=false', '--no-ple-prefetch', '--ple-io', 'direct']: (262144, 'off'), 9 matching streams
+PASS ['--ple-io', 'direct', '--ple-direct-cache', '524288']: (524288, 'on'), 9 matching streams
+PASS ['--ple-io', 'direct', '--ple-direct-cache', '0']: (0, 'on'), 9 matching streams
+PASS ['--ple-io', 'direct', '--ple-direct-cache', '0', '--no-ple-prefetch']: (0, 'off'), 9 matching streams
+PASS invalid options

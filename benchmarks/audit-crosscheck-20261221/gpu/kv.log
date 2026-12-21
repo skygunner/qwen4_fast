@@ -1,0 +1,4 @@
+Logs: /mnt/ssassd/Projects/qwen4_fast/benchmarks/audit-crosscheck-20261221/gpu/kvres
+Running --kv-resident 0 (21 requests)
+Running --kv-resident 16384 (21 requests)
+PASS: exact INT8 KV parity for 21 requests and exact prefix-cache counts

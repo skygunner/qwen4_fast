@@ -1,0 +1,42 @@
+version: unknown
+GPU: NVIDIA GeForce RTX 3080 Ti (sm_86, 80 SMs, 11.65 GiB VRAM)
+  embed_tokens (0.95 GiB) -> zero-copy UVA pinned RAM (saves VRAM!)
+Loaded dense weights (0.20 GiB raw + 1.68 GiB s8tc_packed + compact DF2-Q4 LM) in 1.80s
+Loaded DFlash2 drafter (159.0 MiB VRAM + 0-VRAM UVA codebooks)
+Loaded PLE IQ4_NL table (10.73 GiB) into zero-copy UVA RAM in 5.78s
+Experts resident: 7193/10240 (70.2% VRAM = 7.88 GiB, Hybrid-CPU+DMA RAM = 11.28 GiB, profile=yes, AVX2+AdaptCache) loaded in 9.54s
+Wave 9 Hybrid Offload ON: 10 CPU threads (AVX2+FMA exact-INT8) + 7193-slot Adaptive VRAM Cache + 2x32 DMA Prefill Staging
+Ready! max_seq=8192 (INT8 KV, QSA-Top2048 INT8-TC) | VRAM used: 11.30 / 11.65 GiB (0.36 GiB free)
+CUDA Graphs captured (T=1..8 dense+sparse, pf_chunk=4096, commit[1..8], DFlash2+Verify mega, df_vocab=98304, Lattice-DDTree ON)!
+=== PROMPT_IDX 0 (36 tokens) ===
+[NOSPEC]  256 tokens | 143.4 tok/s | prefill=1092.2 tok/s (ttft=0.033s) | first 16 ids: 2 60277 59930 25 561 26898 2074 40967 17722 11106 26012 271 760 41163 17120 11
+[DFLASH2] 256 tokens | 259.3 tok/s | avg_accept=2.429 | prefill=1220.1 tok/s (ttft=0.030s) | first 16 ids: 2 60277 59930 25 561 26898 2074 40967 17722 11106 26012 271 760 41163 17120 11
+[PARITY]  256/256 exact match (0-DIFF PASS)
+=== PROMPT_IDX 1 (36 tokens) ===
+[NOSPEC]  256 tokens | 146.6 tok/s | prefill=1008.7 tok/s (ttft=0.036s) | first 16 ids: 2 3297 5607 366 29806 303 12654 271 71093 12305 198 727 3841 6646 10620 1590
+[DFLASH2] 256 tokens | 446.0 tok/s | avg_accept=4.722 | prefill=849.1 tok/s (ttft=0.042s) | first 16 ids: 2 3297 5607 366 29806 303 12654 271 71093 12305 198 727 3841 6646 10620 1590
+[PARITY]  256/256 exact match (0-DIFF PASS)
+=== PROMPT_IDX 2 (70 tokens) ===
+[NOSPEC]  256 tokens | 142.9 tok/s | prefill=370.0 tok/s (ttft=0.189s) | first 16 ids: 71093 2164 198 58 198 220 313 198 262 328 3662 763 328 2817 9546 67
+[DFLASH2] 256 tokens | 480.1 tok/s | avg_accept=5.160 | prefill=952.3 tok/s (ttft=0.074s) | first 16 ids: 71093 2164 198 58 198 220 313 198 262 328 3662 763 328 2817 9546 67
+[PARITY]  256/256 exact match (0-DIFF PASS)
+=== PROMPT_IDX 3 (284 tokens) ===
+[NOSPEC]  212 tokens | 144.5 tok/s | prefill=2014.8 tok/s (ttft=0.141s) | first 16 ids: 71093 12305 198 1005 22784 4272 570 25 198 262 687 1259 2251 3676 701 11
+[DFLASH2] 212 tokens | 627.2 tok/s | avg_accept=7.889 | prefill=2302.8 tok/s (ttft=0.123s) | first 16 ids: 71093 12305 198 1005 22784 4272 570 25 198 262 687 1259 2251 3676 701 11
+[PARITY]  212/212 exact match (0-DIFF PASS)
+
+--- [prose] preview ---
+'# Transformer Attention: The Mechanism Behind Modern Language Models\n\nThe transformer architecture, introduced in the landmark 2017 paper "Attention Is All You Need" by Vaswani and colleagues at Google, fundamentally reshaped the landscape '
+
+
+--- [code] preview ---
+'# Quicksort Implementation in Python\n\n```python\ndef quicksort(arr):\n    """\n    Main function to sort an array using the quicksort algorithm.\n    Returns a new sorted list without modifying the original array.\n    """\n    # Base case: an em'
+
+
+--- [json] preview ---
+'```json\n[\n  {\n    "host": "web-prod-us-east-1a",\n    "region": "us-east-1",\n    "cpu_pct": 72.4,\n    "mem_gb": 14.2,\n    "p99_ms": 187,\n    "status": "healthy",\n    "alerts": []\n  },\n  {\n    "host": "api-prod-us-west-2b",\n    "region": "us-'
+
+
+--- [edit] preview ---
+'```python\nclass MonitorSoak:\n    def __init__(self, timeout_s: float = 30.0):\n        self.timeout_s = timeout_s\n        self.failed_requests = 0\n        self.successes = 0\n        self.latencies = []\n\n    def record(self, ok: bool, latency'
+
