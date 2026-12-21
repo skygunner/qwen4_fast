@@ -90,40 +90,69 @@ struct Mmproj {
         size_t got;
         while ((got = fread(tmp.data(), 1, tmp.size(), f)) > 0) buf.insert(buf.end(), tmp.begin(), tmp.begin() + (size_t)got);
         fclose(f);
+        if (buf.size() < 4 || memcmp(&buf[0], "GGUF", 4) != 0) { fprintf(stderr, "[vision] bad mmproj magic\n"); return false; }
+        const uint64_t fsz = buf.size();
+        // Bounds-checked reader: a truncated or malicious mmproj must fail the
+        // parse gracefully, never read past the buffer or recurse without limit.
         struct Reader {
-            const std::vector<uint8_t>& buf; size_t off;
-            Reader(const std::vector<uint8_t>& b) : buf(b), off(4) {}
-            uint32_t u32() { uint32_t v; memcpy(&v, &buf[off], 4); off += 4; return v; }
-            uint64_t u64() { uint64_t v; memcpy(&v, &buf[off], 8); off += 8; return v; }
-            std::string gs() { uint64_t n = u64(); std::string s((char*)&buf[off], (size_t)n); off += (size_t)n; return s; }
-            void read_val(uint32_t t) {
+            const std::vector<uint8_t>& buf; size_t off; bool ok;
+            Reader(const std::vector<uint8_t>& b) : buf(b), off(4), ok(true) {}
+            bool need(uint64_t n) { if (!ok || off > buf.size() || n > buf.size() - off) { ok = false; return false; } return true; }
+            uint32_t u32() { uint32_t v = 0; if (need(4)) { memcpy(&v, &buf[off], 4); off += 4; } return v; }
+            uint64_t u64() { uint64_t v = 0; if (need(8)) { memcpy(&v, &buf[off], 8); off += 8; } return v; }
+            std::string gs() { uint64_t n = u64(); std::string s; if (need(n)) { s.assign((const char*)&buf[off], (size_t)n); off += (size_t)n; } return s; }
+            void read_val(uint32_t t, int depth) {
+                if (!ok || depth > 16) { ok = false; return; }
                 if (t == 8) { gs(); return; }
-                if (t == 9) { uint32_t et = u32(); uint64_t n = u64(); for (uint64_t i = 0; i < n; ++i) read_val(et); return; }
-                switch (t) {
-                    case 7: case 0: case 1: off += 1; break;
-                    case 2: case 3: off += 2; break;
-                    case 4: case 5: case 6: off += 4; break;
-                    case 10: case 11: case 12: off += 8; break;
-                    default: fprintf(stderr, "[vision] unknown gguf type %u\n", t); break;
+                if (t == 9) {
+                    uint32_t et = u32(); uint64_t n = u64();
+                    if (!ok || n > buf.size()) { ok = false; return; }
+                    for (uint64_t i = 0; i < n && ok; ++i) read_val(et, depth + 1);
+                    return;
                 }
+                uint64_t sz = 0;
+                switch (t) {
+                    case 7: case 0: case 1: sz = 1; break;
+                    case 2: case 3: sz = 2; break;
+                    case 4: case 5: case 6: sz = 4; break;
+                    case 10: case 11: case 12: sz = 8; break;
+                    default: fprintf(stderr, "[vision] unknown gguf type %u\n", t); ok = false; return;
+                }
+                if (need(sz)) off += (size_t)sz;
             }
         };
-        if (buf.size() < 4 || memcmp(&buf[0], "GGUF", 4) != 0) { fprintf(stderr, "[vision] bad mmproj magic\n"); return false; }
         Reader R(buf);
-        R.u32(); // version
+        uint32_t ver = R.u32();
         uint64_t nt = R.u64(), nkv = R.u64();
-        for (uint64_t i = 0; i < nkv; ++i) { R.gs(); uint32_t t = R.u32(); R.read_val(t); }
-        for (uint64_t i = 0; i < nt; ++i) {
+        if (!R.ok || ver < 2 || ver > 3 || nt > 100000 || nkv > 100000) { fprintf(stderr, "[vision] bad mmproj header\n"); return false; }
+        for (uint64_t i = 0; i < nkv && R.ok; ++i) { R.gs(); uint32_t t = R.u32(); R.read_val(t, 0); }
+        if (!R.ok) { fprintf(stderr, "[vision] truncated mmproj metadata\n"); return false; }
+        for (uint64_t i = 0; i < nt && R.ok; ++i) {
             GgufTensor gt;
             std::string name = R.gs();
             uint32_t nd = R.u32();
-            for (uint32_t d = 0; d < nd; ++d) gt.dims.push_back((int64_t)R.u64());
+            if (!R.ok || nd > 4) { fprintf(stderr, "[vision] bad mmproj tensor rank\n"); return false; }
+            for (uint32_t d = 0; d < nd && R.ok; ++d) gt.dims.push_back((int64_t)R.u64());
             gt.type = R.u32();
             gt.off = R.u64();
+            if (!R.ok) { fprintf(stderr, "[vision] truncated mmproj tensor\n"); return false; }
             tensors[name] = gt;
             order.push_back(name);
         }
+        if (!R.ok) { fprintf(stderr, "[vision] truncated mmproj tensors\n"); return false; }
         data_base = (R.off + 31) & ~ (uint64_t)31;  // 32-aligned metadata end = tensor data base
+        if (data_base > fsz) { fprintf(stderr, "[vision] mmproj data base past EOF\n"); return false; }
+        // Validate each tensor's data extent against the file so a truncated or
+        // undersized tensor cannot cause an out-of-bounds read during transpose.
+        const uint64_t avail = fsz - data_base;
+        for (const auto& kv : tensors) {
+            const GgufTensor& gt = kv.second;
+            if (gt.off > avail) { fprintf(stderr, "[vision] mmproj tensor offset past EOF: %s\n", kv.first.c_str()); return false; }
+            uint64_t elems = 1;
+            for (int64_t d : gt.dims) { if (d <= 0) { fprintf(stderr, "[vision] bad mmproj dims: %s\n", kv.first.c_str()); return false; } elems *= (uint64_t)d; }
+            uint64_t tsz = (gt.type == 0) ? 4 : (gt.type == 1) ? 2 : 0;  // F32 / F16
+            if (tsz && elems > (avail - gt.off) / tsz) { fprintf(stderr, "[vision] mmproj tensor extent past EOF: %s\n", kv.first.c_str()); return false; }
+        }
         return true;
     }
 };
