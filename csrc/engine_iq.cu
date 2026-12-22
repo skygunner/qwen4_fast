@@ -3410,6 +3410,8 @@ struct Qwen4IQEngine {
             if (pf_chunk == 8192 && remaining > 4096 && remaining <= 4096 + 64) return 4096;
             return std::min(pf_chunk, remaining);
         };
+        // Keep the earlier checkpoint for equal repeats and the aligned end for appends.
+        const bool save_end = prefix_cache.enabled && prefix_cache.slots.size() >= 2 && N % pf_chunk == 0;
         std::future<std::string> next_ple;
         for (int p = start_pos; p < N;) {
             int B = batch_size(p);
@@ -3480,7 +3482,8 @@ struct Qwen4IQEngine {
             }
             p += B;
             cur_pos = p;
-            if (prefix_cache.enabled && cur_pos == ckpt_target && cur_pos > start_pos) {
+            if (prefix_cache.enabled && cur_pos > start_pos &&
+                (cur_pos == ckpt_target || (save_end && cur_pos == N))) {
                 prefix_cache.save_checkpoint(
                     cur_pos, ids.data(), d_gdn_state, d_gdn_conv_state, d_ple_conv_state, d_ple_prev,
                     d_idx_tail, d_df_k_cache, d_df_v_cache, has_dflash, stream);
