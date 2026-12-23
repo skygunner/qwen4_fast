@@ -7,11 +7,14 @@ using Python's stdlib ThreadingHTTPServer + Qwen4's exact Hugging Face tokenizer
 Zero extra dependencies beyond `transformers` / `tokenizers` / `jinja2` already installed by deploy.sh.
 
 Supports:
-  - GET  /health
-  - GET  /v1/telemetry (and /metrics.json)
-  - GET  /v1/models
+  - GET  /health (aliases /v1/health, /api/health)
+  - GET  /v1/telemetry (and /metrics.json; aliases /v1/status, /server_info, /get_server_info,
+         /api/inference/status, /api/usage/token)
+  - GET  /metrics (Prometheus text exposition, llama.cpp-compatible metric names)
+  - GET  /v1/models (aliases /models, /api/v0/models)
   - GET  /api/v1/models (LM Studio metadata plus models[].qwen4_fast.reasoning)
-  - GET  /api/tags, /props, /v1/props, /version and POST /api/show (discovery only)
+  - GET  /api/tags, /api/ps, /props, /v1/props, /version, /api/version and POST /api/show (discovery)
+  - GET  /favicon.ico (204)
   - POST /v1/chat/completions (streaming SSE + non-streaming JSON)
   - POST /v1/messages (Anthropic Messages API, streaming + non-streaming)
   - POST /v1/responses (OpenAI Responses API, streaming + non-streaming)
@@ -321,7 +324,11 @@ def detect_thinking_loop(
 
 
 def growing_answer_tail(text: str) -> int:
-    """Count consecutive complete tail lines growing by a single inserted character."""
+    """Count consecutive complete tail lines growing by a single inserted character.
+
+    Diagnostic only (no early-stop): this degeneration has been rare in production logs,
+    so it is kept under observation rather than acted on. Revisit if it recurs.
+    """
     lines = text.splitlines()
     if not text.endswith(("\n", "\r")):
         lines = lines[:-1]
@@ -1356,6 +1363,7 @@ class EngineWorker:
         self.sample_penalties_supported = False
         self.sample_history_supported = False
         self.sample_rng_supported = False
+        self.engine_version = ""
         self._last_prompt_arr: Optional[array.array] = None
         self.start()
 
@@ -1457,6 +1465,8 @@ class EngineWorker:
                     flush=True,
                 )
                 continue
+            if s.startswith("version:"):
+                self.engine_version = s[len("version:"):].strip()
             if s:
                 print(f"[engine] {s}", flush=True)
 
@@ -2090,6 +2100,7 @@ class ServerContext:
 
         # Live telemetry state
         self.start_time = time.monotonic()
+        self.start_time_wall = time.time()
         self._stats_lock = threading.Lock()
         self.requests_total: int = 0
         self.active_requests: int = 0
@@ -2102,6 +2113,12 @@ class ServerContext:
         self.last_finish_reason: str = ""
         self.last_stop_reason = ""
         self.last_response_id = ""
+        # Cumulative counters for the Prometheus /metrics exporter (monotonic since start).
+        self.prompt_tokens_total: int = 0
+        self.completion_tokens_total: int = 0
+        self.prompt_seconds_total: float = 0.0
+        self.completion_seconds_total: float = 0.0
+        self.decode_total: int = 0
         self._mem_cache_ts: float = 0.0
         self._mem_cache: Dict[str, Any] = {}
 
@@ -2127,6 +2144,10 @@ class ServerContext:
         if thinking_budget_note:
             self.think_close_note_ids = [int(x) for x in tokenizer.encode("\n\n" + thinking_budget_note, add_special_tokens=False)]
         self.thinking_loop_guard = bool(thinking_loop_guard)
+        # Conservative early-stop for a degenerate repeating *answer* tail (distinct from the
+        # thinking-loop guard, which closes <think>). Requires a long exact cycle so legitimate
+        # repetitive output (code, tables, lists) is not cut. Set False to disable.
+        self.answer_loop_guard = True
         self.think_loop_note_ids: List[int] = []
         if thinking_loop_note:
             self.think_loop_note_ids = [int(x) for x in tokenizer.encode("\n\n" + thinking_loop_note, add_special_tokens=False)]
@@ -2146,10 +2167,19 @@ class ServerContext:
             self.active_requests = max(0, self.active_requests - 1)
             if stats is not None or finish_reason:
                 self.last_prompt_tokens = int(prompt_tokens)
+                self.prompt_tokens_total += max(0, int(prompt_tokens))
                 self.last_stop_reason = "client_disconnect" if finish_reason == "cancelled" else (stats or {}).get("stop_reason", "")
                 self.last_response_id = (stats or {}).get("response_id", "")
                 if stats is not None:
-                    self.last_completion_tokens = int(stats.get("completion_tokens", 0))
+                    comp = int(stats.get("completion_tokens", 0))
+                    self.last_completion_tokens = comp
+                    self.completion_tokens_total += max(0, comp)
+                    self.decode_total += max(0, comp - 1)
+                    pms, dms = stats.get("prefill_ms"), stats.get("decode_ms")
+                    if pms is not None:
+                        self.prompt_seconds_total += float(pms) / 1000.0
+                    if dms is not None:
+                        self.completion_seconds_total += float(dms) / 1000.0
                     self.last_prefill_tps = stats.get("prefill_tps")
                     self.last_decode_tps = stats.get("decode_tps")
                     self.last_avg_accept = stats.get("avg_accept")
@@ -2211,6 +2241,61 @@ class ServerContext:
             "gpu_temp_c": mem.get("gpu_temp_c"),
             "memory_type": mem.get("memory_type", ""),
         }
+
+    def get_prometheus_metrics(self) -> str:
+        """Prometheus text exposition format, llama.cpp-compatible metric names."""
+        with self._stats_lock:
+            pt, ct = self.prompt_tokens_total, self.completion_tokens_total
+            ps, cs = self.prompt_seconds_total, self.completion_seconds_total
+            nd, req, active = self.decode_total, self.requests_total, self.active_requests
+            pre, dec = self.last_prefill_tps, self.last_decode_tps
+        lines: List[str] = []
+
+        def metric(name: str, kind: str, help_: str, val: Any) -> None:
+            lines.append(f"# HELP {name} {help_}")
+            lines.append(f"# TYPE {name} {kind}")
+            lines.append(f"{name} {val}")
+
+        metric("llamacpp:prompt_tokens_total", "counter", "Number of prompt tokens processed.", pt)
+        metric("llamacpp:tokens_predicted_total", "counter", "Number of generation tokens processed.", ct)
+        metric("llamacpp:prompt_seconds_total", "counter", "Prompt processing time in seconds.", round(ps, 6))
+        metric("llamacpp:tokens_predicted_seconds_total", "counter", "Predict time in seconds.", round(cs, 6))
+        metric("llamacpp:n_decode_total", "counter", "Total number of decode steps.", nd)
+        metric("llamacpp:requests_total", "counter", "Total generation requests served.", req)
+        metric("llamacpp:requests_processing", "gauge", "Number of requests currently processing.", active)
+        metric("llamacpp:requests_deferred", "gauge", "Number of requests deferred.", 0)
+        metric("llamacpp:n_busy_slots_per_decode", "gauge", "Average busy slots per decode.", 1 if active else 0)
+        if pre is not None:
+            metric("llamacpp:prompt_tokens_seconds", "gauge", "Average prompt processing speed (token/s).", round(pre, 2))
+        if dec is not None:
+            metric("llamacpp:predicted_tokens_seconds", "gauge", "Average generation speed (token/s).", round(dec, 2))
+        return "\n".join(lines) + "\n"
+
+    def model_details(self) -> Dict[str, Any]:
+        """Ollama-style model details derived from the loaded track (no fabricated digest)."""
+        quant = {"iq3_xxs": "IQ3_XXS", "ud_iq4_xs": "IQ4_XS"}.get(self.track, self.track or "unknown")
+        return {
+            "parent_model": "",
+            "format": "q4iq",
+            "family": "qwen4",
+            "families": ["qwen4"],
+            "parameter_size": "35B",
+            "quantization_level": quant,
+        }
+
+    def model_info(self) -> Dict[str, Any]:
+        """Ollama-style model_info: only fields we actually know (no fabricated param count)."""
+        info: Dict[str, Any] = {
+            "general.architecture": "qwen4",
+            "qwen4.context_length": self.max_seq,
+        }
+        vocab = getattr(self.tokenizer, "vocab_size", None)
+        if isinstance(vocab, int):
+            info["qwen4.vocab_size"] = vocab
+        return info
+
+    def engine_version_str(self) -> str:
+        return getattr(self.worker, "engine_version", "") or "qwen4_fast (unversioned)"
 
     def extract_mode(self, body: Dict[str, Any]) -> Optional[str]:
         raw = body.get("qwen4_mode") if body.get("qwen4_mode") is not None else body.get("mode")
@@ -2385,11 +2470,13 @@ class ServerContext:
         cap_first = max_new
         written: List[int] = []  # Exactly the tokens yielded so far; the next generation's prompt ends with them
         think_toks: List[int] = []
+        answer_toks: List[int] = []
         phases: List[Tuple[int, Dict[str, Any]]] = []
         reasons: List[str] = []
         in_think = True
         in_tool = False
         stopped = False
+        answer_loop_hit = False
         close_len = 0
         temp = temperature
         extra_pen = pen_kw or {}
@@ -2448,6 +2535,13 @@ class ServerContext:
                         if detect_thinking_loop(think_toks) > 0:
                             loop_hit = True
                             break
+                    if getattr(self, "answer_loop_guard", False) and not in_think and not in_tool and not stopped:
+                        answer_toks.extend(keep)
+                        if len(answer_toks) >= 512 and detect_thinking_loop(
+                                answer_toks[-1024:], min_period=1, max_period=256, min_total=512) > 0:
+                            answer_loop_hit = True
+                            stopped = True
+                            break
             finally:
                 gen.close()  # Releases the engine lock (and drains a cancelled generation) before the next one
             if loop_hit and not stats:
@@ -2471,6 +2565,8 @@ class ServerContext:
             elif loop_hit:
                 break
             max_new = max(1, room - len(written))
+        if answer_loop_hit:
+            sys.stderr.write(f"[warn] repeated_answer_tail_early_stop tokens={len(written)}\n")
         # Warn about repeated visible tails at the output limit. Never cut code or log its content.
         if not in_think and not in_tool and not stopped and left == 0 and len(written) >= 512:
             tail = written[-1024:]
@@ -3181,6 +3277,8 @@ def make_handler(ctx: ServerContext):
                 return
             self._send_json(200, {
                 "parameters": f"num_ctx {ctx.max_seq}",
+                "details": ctx.model_details(),
+                "model_info": ctx.model_info(),
                 "capabilities": ["completion", "tools", "thinking"] + (["vision"] if ctx.vision_enabled else []),
             })
 
@@ -3208,7 +3306,7 @@ def make_handler(ctx: ServerContext):
                     "theme_color": "#0a0a0b",
                 })
                 return
-            if path in ("/health", "/v1/health"):
+            if path in ("/health", "/v1/health", "/api/health"):
                 payload: Dict[str, Any] = {"status": "ok", "service": "qwen4_fast"}
                 # Full detail only for loopback or a valid key; remote clients
                 # without a key get bare liveness (no pid/backend/model info).
@@ -3232,15 +3330,41 @@ def make_handler(ctx: ServerContext):
                         })
                 self._send_json(200, payload)
                 return
-            if path in ("/v1/telemetry", "/telemetry", "/metrics.json"):
+            if path == "/metrics":
+                if not self._check_auth():
+                    return
+                data = ctx.get_prometheus_metrics().encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            if path == "/favicon.ico":
+                self.send_response(204)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if path in ("/v1/telemetry", "/telemetry", "/metrics.json",
+                        "/v1/status", "/api/inference/status", "/api/usage/token",
+                        "/server_info", "/get_server_info"):
                 if not self._check_auth():
                     return
                 self._send_json(200, ctx.get_telemetry())
                 return
-            if path in ("/v1/models", "/models", "/api/v1/models", "/api/tags", "/props", "/v1/props", "/version"):
+            if path == "/api/ps":
                 if not self._check_auth():
                     return
-                if path in ("/v1/models", "/models"):
+                self._send_json(200, {"models": [{
+                    "name": ctx.model_id, "model": ctx.model_id,
+                    "details": ctx.model_details(),
+                }]})
+                return
+            if path in ("/v1/models", "/models", "/api/v1/models", "/api/v0/models", "/api/tags",
+                        "/props", "/v1/props", "/version", "/api/version"):
+                if not self._check_auth():
+                    return
+                if path in ("/v1/models", "/models", "/api/v0/models"):
                     now = int(time.time())
                     self._send_json(200, {"object": "list", "data": [{
                         "id": mid, "object": "model", "created": now, "owned_by": "qwen4_fast",
@@ -3264,15 +3388,20 @@ def make_handler(ctx: ServerContext):
                         }},
                     } for mid in model_ids]})
                 elif path == "/api/tags":
-                    self._send_json(200, {"models": [{"name": mid, "model": mid} for mid in model_ids]})
+                    details = ctx.model_details()
+                    modified = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ctx.start_time_wall))
+                    self._send_json(200, {"models": [{
+                        "name": mid, "model": mid, "modified_at": modified, "details": details,
+                    } for mid in model_ids]})
                 elif path in ("/props", "/v1/props"):
                     self._send_json(200, {
                         "default_generation_settings": {"n_ctx": ctx.max_seq},
                         "model_alias": ctx.model_id,
                         "modalities": {"vision": ctx.vision_enabled},
+                        "build_info": ctx.engine_version_str(),
                     })
                 else:
-                    self._send_json(200, {"version": "qwen4_fast (unversioned)"})
+                    self._send_json(200, {"version": ctx.engine_version_str()})
                 return
             self._send_json(404, {"error": {"message": f"Not found: {path}", "type": "invalid_request_error"}})
 

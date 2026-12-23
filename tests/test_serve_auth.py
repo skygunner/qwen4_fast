@@ -74,6 +74,19 @@ class RequestAuthTests(unittest.TestCase):
         wire = io.BytesIO()
         handler_cls = serve.make_handler(ctx)
         ctx.vision_enabled = vision
+        ctx.start_time_wall = 0.0
+        ctx.model_details = lambda: {"parent_model": "", "format": "q4iq", "family": "qwen4",
+                                     "families": ["qwen4"], "parameter_size": "35B", "quantization_level": "IQ3_XXS"}
+        ctx.model_info = lambda: {"general.architecture": "qwen4", "qwen4.context_length": 32768}
+        ctx.engine_version_str = lambda: "qwen4_fast (test)"
+        ctx.track = "iq3_xxs"
+        ctx.backend_desc = "test-backend"
+        ctx.worker = SimpleNamespace(default_mode="hybrid", sampling_enabled=False)
+        ctx.get_telemetry = lambda: {"status": "ok", "service": "qwen4_fast", "requests_total": 0}
+        ctx.get_prometheus_metrics = lambda: (
+            "# HELP llamacpp:prompt_tokens_total Number of prompt tokens processed.\n"
+            "# TYPE llamacpp:prompt_tokens_total counter\n"
+            "llamacpp:prompt_tokens_total 0\n")
         handler = handler_cls.__new__(handler_cls)
         handler.server = SimpleNamespace(server_port=80)
         handler.client_address = (address, 12345)
@@ -250,6 +263,44 @@ class RequestAuthTests(unittest.TestCase):
         status, body, _ = self.request("GET", "/version")
         self.assertEqual(status, 200)
         self.assertIn("qwen4_fast", body["version"])
+
+    def test_prometheus_metrics_endpoint(self):
+        wire = self.response("127.0.0.1", "", b"GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        head, _, payload = wire.partition(b"\r\n\r\n")
+        self.assertEqual(int(head.split()[1]), 200)
+        self.assertIn(b"text/plain", head)
+        self.assertIn(b"# TYPE llamacpp:prompt_tokens_total counter", payload)
+        self.assertIn(b"llamacpp:prompt_tokens_total 0", payload)
+
+    def test_favicon_no_content(self):
+        wire = self.response("127.0.0.1", "", b"GET /favicon.ico HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        self.assertEqual(int(wire.split()[1]), 204)
+
+    def test_discovery_aliases(self):
+        for path in ("/api/health", "/api/version", "/api/v0/models", "/v1/status",
+                     "/server_info", "/get_server_info", "/api/inference/status",
+                     "/api/usage/token", "/api/ps"):
+            with self.subTest(path=path):
+                status, _, _ = self.request("GET", path)
+                self.assertEqual(status, 200)
+        status, body, _ = self.request("GET", "/api/health")
+        self.assertEqual(body["status"], "ok")
+        status, body, _ = self.request("GET", "/api/version")
+        self.assertIn("qwen4_fast", body["version"])
+        status, body, _ = self.request("GET", "/api/v0/models")
+        self.assertEqual(body["object"], "list")
+        status, body, _ = self.request("GET", "/api/ps")
+        self.assertEqual(body["models"][0]["name"], "test-model")
+        status, body, _ = self.request("GET", "/v1/status")
+        self.assertEqual(body["service"], "qwen4_fast")
+
+    def test_tags_and_show_carry_metadata(self):
+        status, body, _ = self.request("GET", "/api/tags")
+        self.assertEqual(body["models"][0]["details"]["family"], "qwen4")
+        self.assertIn("modified_at", body["models"][0])
+        status, body, _ = self.request("POST", "/api/show", body={"model": "test-model"})
+        self.assertEqual(body["details"]["family"], "qwen4")
+        self.assertEqual(body["model_info"]["general.architecture"], "qwen4")
 
     def test_discovery_requires_auth_remotely(self):
         for method, path, body in (

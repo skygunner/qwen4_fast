@@ -204,6 +204,22 @@ class PhaseAccounting(unittest.TestCase):
                     self.assertNotIn('phase_stats_missing', log.getvalue())
                     self.assertEqual(stats['phase_details'][0]['native_tokens'], 100)
 
+    def test_cumulative_counters_feed_prometheus(self):
+        ctx = make_server_ctx()
+        ctx.begin_request()
+        ctx.end_request(100, {"completion_tokens": 20, "prefill_ms": 50, "decode_ms": 200, "avg_accept": 3.0}, "stop")
+        ctx.begin_request()
+        ctx.end_request(50, {"completion_tokens": 10, "prefill_ms": 25, "decode_ms": 100}, "stop")
+        self.assertEqual(ctx.prompt_tokens_total, 150)
+        self.assertEqual(ctx.completion_tokens_total, 30)
+        self.assertEqual(ctx.decode_total, 28)            # (20-1) + (10-1)
+        self.assertAlmostEqual(ctx.prompt_seconds_total, 0.075)
+        self.assertAlmostEqual(ctx.completion_seconds_total, 0.3)
+        text = ctx.get_prometheus_metrics()
+        self.assertIn("llamacpp:prompt_tokens_total 150", text)
+        self.assertIn("llamacpp:tokens_predicted_total 30", text)
+        self.assertIn("# TYPE llamacpp:prompt_tokens_total counter", text)
+
     def test_growing_answer_tail_diagnostic_only(self):
         prefix = '    value = "'
         text = '\n'.join(prefix + 'x' * i + '"' for i in range(32, 64)) + '\npartial'
@@ -223,18 +239,57 @@ class PhaseAccounting(unittest.TestCase):
         self.assertIn('growing_answer_tail', log.getvalue())
         self.assertNotIn(prefix, log.getvalue())
 
-    def test_repeated_answer_warns_without_truncation(self):
+    def test_repeated_answer_tail_early_stops(self):
         ctx = make_server_ctx()
+        ctx.thinking_loop_guard = True
+        ctx.answer_loop_guard = True
+
+        def generate(prompt, count, *args, **kwargs):
+            yield 'tokens', [ctx.id_think_end]
+            for _ in range(count):
+                yield 'tokens', [42]
+            yield 'done', {'completion_tokens': count + 1}
+
+        ctx.worker.stream_tokens = generate
+        with redirect_stderr(io.StringIO()) as log:
+            events = list(ctx.stream_reply([1], 4096, starts_in_think=True))
+        yielded = sum(len(p) for t, p in events if t == 'tokens')
+        self.assertLess(yielded, 4096)          # cut well before the limit
+        self.assertGreaterEqual(yielded, 512)   # conservative threshold honoured
+        self.assertIn('repeated_answer_tail_early_stop', log.getvalue())
+
+    def test_normal_answer_not_early_stopped(self):
+        ctx = make_server_ctx()
+        ctx.thinking_loop_guard = True
+        ctx.answer_loop_guard = True
+        ids = [ctx.id_think_end] + [1000 + (i % 977) for i in range(2048)]
+
+        def generate(prompt, count, *args, **kwargs):
+            yield 'tokens', ids
+            yield 'done', {'completion_tokens': len(ids)}
+
+        ctx.worker.stream_tokens = generate
+        with redirect_stderr(io.StringIO()) as log:
+            events = list(ctx.stream_reply([1], len(ids), starts_in_think=True))
+        self.assertEqual(events[0][1], ids)     # non-repeating output is not cut
+        self.assertNotIn('early_stop', log.getvalue())
+
+    def test_repeated_answer_guard_disabled_warns_at_limit(self):
+        ctx = make_server_ctx()
+        ctx.thinking_loop_guard = True
+        ctx.answer_loop_guard = False
         ids = [ctx.id_think_end] + [42] * 2047
+
         def generate(*args, **kwargs):
             yield 'tokens', ids
             yield 'done', {'completion_tokens': len(ids)}
+
         ctx.worker.stream_tokens = generate
-        ctx.thinking_loop_guard = True
         with redirect_stderr(io.StringIO()) as log:
             events = list(ctx.stream_reply([1], len(ids), starts_in_think=True))
-        self.assertEqual(events[0][1], ids)
+        self.assertEqual(events[0][1], ids)     # guard off -> no truncation
         self.assertIn('repeated_answer_tail', log.getvalue())
+        self.assertNotIn('early_stop', log.getvalue())
 
     def test_nonstream_disconnect_closes_worker_without_sending_success(self):
         for path in ('/v1/chat/completions', '/v1/messages', '/v1/responses'):
