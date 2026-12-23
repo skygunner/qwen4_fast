@@ -2515,8 +2515,14 @@ class ServerContext:
             else:
                 untimed_tokens += n
         missing = sum(not d["timed"] for d in details)
-        if missing:
-            sys.stderr.write(f"[warn] phase_stats_missing phases={missing}/{len(phases)} tokens={untimed_tokens}\n")
+        # A loop-guard overshoot phase carries native_* timing and is intentionally excluded
+        # from exposed-token timing (timing_complete stays False); that is expected, not a
+        # missing-stats gap. Only warn for phases untimed because their stats are absent/zero.
+        genuine_missing = sum(not d["timed"] and "native_tokens" not in d for d in details)
+        if genuine_missing:
+            genuine_untimed = sum(n for (n, _), d in zip(phases, details)
+                                  if not d["timed"] and "native_tokens" not in d)
+            sys.stderr.write(f"[warn] phase_stats_missing phases={genuine_missing}/{len(phases)} tokens={genuine_untimed}\n")
         done: Dict[str, Any] = {
             "completion_tokens": len(written), "phases": len(phases), "phase_details": details,
             "timing_complete": not missing, "timed_tokens": timed_tokens,

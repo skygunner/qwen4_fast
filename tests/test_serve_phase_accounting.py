@@ -170,6 +170,40 @@ class PhaseAccounting(unittest.TestCase):
                     self.assertNotIn('decode_ms', stats)
                     self.assertNotIn('decode_ms', first)
 
+    def test_phase_stats_missing_warns_only_for_genuine_gaps(self):
+        # native_count=100: loop-guard overshoot is an expected exclusion (native_* timing
+        #   recorded) -> timing_complete False but NO phase_stats_missing warning.
+        # native_count=96: no overshoot, but the answer phase returns empty stats -> a genuine
+        #   missing-stats gap -> the warning fires.
+        for native_count, expect_warn in ((100, False), (96, True)):
+            with self.subTest(native_count=native_count), redirect_stderr(io.StringIO()) as log:
+                ctx = self.looping_ctx()
+                ctx.thinking_answer_reserve = 0
+                ctx.worker = Mock(spec=serve.EngineWorker)
+
+                def generate(prompt, count, *args, **kwargs):
+                    if prompt[-1] == ctx.id_think_end:
+                        yield 'tokens', [ord('a')] * count
+                        yield 'done', ({} if native_count == 96 else
+                                       dict(completion_tokens=count, prefill_ms=10, decode_ms=20, avg_accept=1))
+                    else:
+                        try:
+                            for _ in range(count):
+                                yield 'tokens', [ord('x')]
+                        finally:
+                            kwargs['drain_stats'].update(completion_tokens=native_count, prefill_ms=30,
+                                                         decode_ms=40, avg_accept=2)
+
+                ctx.worker.stream_tokens.side_effect = generate
+                events = list(ctx.stream_reply([1], 128, starts_in_think=True))
+                stats = events[-1][1]
+                self.assertFalse(stats['timing_complete'])
+                if expect_warn:
+                    self.assertIn('phase_stats_missing', log.getvalue())
+                else:
+                    self.assertNotIn('phase_stats_missing', log.getvalue())
+                    self.assertEqual(stats['phase_details'][0]['native_tokens'], 100)
+
     def test_growing_answer_tail_diagnostic_only(self):
         prefix = '    value = "'
         text = '\n'.join(prefix + 'x' * i + '"' for i in range(32, 64)) + '\npartial'
